@@ -1,0 +1,171 @@
+# Reusable workflow: validate, build, deploy and solve CTF challenges.
+#
+# Challenge repositories call it from a small workflow of their own (see
+# examples/challenges.yml); everything else lives here, so the pipeline can be
+# updated without touching the challenge repositories.
+#
+# Jobs:
+#   plan    picks the challenges the push/PR touches, validates their
+#           challenge.yml (and everything that spans the repository), and
+#           emits one matrix entry per challenge that needs Docker.
+#   test    one job per challenge: build its image(s), deploy them the way
+#           Galvanize does, check the declared ports, run the solver.
+#   result  a single, stable status to mark as required in branch protection.
+name: challenge-ci
+
+on:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: >-
+          Ref of the challenge-ci repository to run. Keep it equal to the ref
+          after the @ in `uses:` (both default to v1).
+        type: string
+        default: v1
+      ci-repository:
+        description: Repository holding challenge-ci (for forks of the pipeline itself).
+        type: string
+        default: polycyber/challenge-ci
+      challenges:
+        description: >-
+          Comma-separated challenge directories or names to check, or "all".
+          Empty: the challenges the push or pull request changed.
+        type: string
+        default: ""
+      repo-path:
+        description: Directory of the challenge repository to check, relative to the checkout.
+        type: string
+        default: "."
+      max-parallel:
+        description: Maximum number of challenges tested at the same time.
+        type: number
+        default: 6
+      runs-on:
+        description: Runner label (Docker and Docker Compose v2 must be installed).
+        type: string
+        default: ubuntu-latest
+      lfs:
+        description: Fetch Git LFS files (needed when Dockerfiles or handouts use LFS).
+        type: boolean
+        default: false
+      solver-image:
+        description: Image solver scripts run in (default ghcr.io/<owner of ci-repository>/challenge-ci-solver:1).
+        type: string
+        default: ""
+    outputs:
+      tested:
+        description: Number of challenges that went through build/deploy/solve.
+        value: ${{ jobs.plan.outputs.count }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Validate challenge.yml
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - name: Check out the challenges
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # to diff the push/PR against its base
+          filter: blob:none     # history without file contents: fast on big repositories
+          lfs: ${{ inputs.lfs }}
+          persist-credentials: false
+
+      - name: Check out challenge-ci ${{ inputs.ci-ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.ci-repository }}
+          ref: ${{ inputs.ci-ref }}
+          path: .challenge-ci-tool
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install challenge-ci
+        run: pip install --quiet --disable-pip-version-check ./.challenge-ci-tool
+
+      - name: Select and validate challenges
+        id: plan
+        env:
+          ONLY: ${{ inputs.challenges }}
+          REPO_PATH: ${{ inputs.repo-path }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CHALLENGE_CI_DOCS: ${{ github.server_url }}/${{ inputs.ci-repository }}/blob/${{ inputs.ci-ref }}/docs
+        run: challenge-ci plan --repo "$REPO_PATH" --only "$ONLY" --default-branch "$DEFAULT_BRANCH"
+
+  test:
+    name: ${{ matrix.path }}
+    needs: plan
+    # Run for the challenges that passed validation even when others failed.
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.count || '0') > 0 }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.max-parallel }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out the challenges
+        uses: actions/checkout@v4
+        with:
+          lfs: ${{ inputs.lfs }}
+          persist-credentials: false
+
+      - name: Check out challenge-ci ${{ inputs.ci-ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.ci-repository }}
+          ref: ${{ inputs.ci-ref }}
+          path: .challenge-ci-tool
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install challenge-ci
+        run: pip install --quiet --disable-pip-version-check ./.challenge-ci-tool
+
+      - name: Build, deploy and solve
+        env:
+          # Paths come from the repository (and so from forks): never
+          # interpolate them into the script itself.
+          CHALLENGE_PATH: ${{ matrix.path }}
+          STAGES: ${{ matrix.stages }}
+          REPO_PATH: ${{ inputs.repo-path }}
+          CI_REPOSITORY: ${{ inputs.ci-repository }}
+          SOLVER_IMAGE: ${{ inputs.solver-image }}
+          CHALLENGE_CI_DOCS: ${{ github.server_url }}/${{ inputs.ci-repository }}/blob/${{ inputs.ci-ref }}/docs
+        run: |
+          export CHALLENGE_CI_SOLVER_IMAGE="${SOLVER_IMAGE:-ghcr.io/${CI_REPOSITORY%%/*}/challenge-ci-solver:1}"
+          export CHALLENGE_CI_SOLVER_IMAGE="${CHALLENGE_CI_SOLVER_IMAGE,,}"
+          challenge-ci test --no-validate --repo "$REPO_PATH" --stages "$STAGES" "$REPO_PATH/$CHALLENGE_PATH"
+
+  result:
+    name: challenge-ci result
+    needs: [plan, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Overall result
+        env:
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "validation: $PLAN, runtime checks: $TEST"
+          if [ "$PLAN" != "success" ]; then
+            echo "::error title=challenge-ci::challenge.yml validation failed: open the 'Validate challenge.yml' job (or the Files changed tab) for the exact problems."
+            exit 1
+          fi
+          if [ "$TEST" != "success" ] && [ "$TEST" != "skipped" ]; then
+            echo "::error title=challenge-ci::a build, deployment or solver check failed: open the failing challenge's job for details."
+            exit 1
+          fi

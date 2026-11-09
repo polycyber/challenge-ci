@@ -1,0 +1,40 @@
+# Tests challenge-ci itself: unit tests, the fixture challenges (good ones
+# must pass, broken ones must fail with the expected codes), and the reusable
+# workflow end to end on the good fixture repository.
+name: self-test
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -e '.[test]'
+      - name: Build the default solver image from this branch
+        run: docker build -t ghcr.io/polycyber/challenge-ci-solver:1 challenge_ci/solver
+      - run: python -m pytest -v
+
+  workflow:
+    name: reusable workflow on the fixtures
+    uses: ./.github/workflows/challenge-ci.yml
+    with:
+      ci-repository: ${{ github.repository }}
+      ci-ref: ${{ github.sha }}
+      repo-path: tests/fixtures/repo
+      challenges: all

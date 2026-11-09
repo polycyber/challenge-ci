@@ -1,0 +1,33 @@
+# Copy to .github/workflows/challenges.yml in a challenge repository.
+# The pipeline itself lives in polycyber/challenge-ci: updating it there (and
+# moving its v1 tag) updates every challenge repository at once.
+name: Challenges
+
+on:
+  # Pull requests to the main repository, including from forks.
+  pull_request:
+  # Pushes in forks (any branch), so authors get feedback before opening the
+  # pull request; they must enable Actions once in their fork's Actions tab.
+  # Pushes to the main repository itself are skipped below: they come from
+  # pull requests that were already checked.
+  push:
+  # Maintainers: re-check everything, or some challenges, by hand.
+  workflow_dispatch:
+    inputs:
+      challenges:
+        description: 'Challenge directories or names (comma-separated), or "all"'
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: challenges-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  challenge-ci:
+    if: github.event_name != 'push' || github.event.repository.fork
+    uses: polycyber/challenge-ci/.github/workflows/challenge-ci.yml@v1
+    with:
+      challenges: ${{ inputs.challenges || '' }}

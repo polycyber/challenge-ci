@@ -1,0 +1,46 @@
+# Example .challenge-ci.yml for a PolyPwn challenge repository (every key is
+# optional; see docs/configuration.md for all of them).
+
+# Where the challenges are (challenge.yml files are found at any depth).
+challenges_root: challenges
+
+# Paths that are not challenges (on top of the defaults: .git, .github,
+# any directory named "example").
+ignore:
+  - example_challenge/**
+
+# Every static flag must match this (case-insensitive).
+flag_format: '^polycyber\{.+\}$'
+
+# The event's categories, so "crypto" vs "Cryptography" is caught.
+categories: [crypto, forensics, misc, network, osint, pwn, reverse, steg, web]
+
+# Challenges that only exist in CTFd (created by hand) but appear in requirements.
+external_requirements: [Rules]
+
+# What every challenge directory must contain ("a|b" = either).
+required_files:
+  - README.md
+  - solution/README.md|solution.md
+
+# off | warning | error: require a solver script for every challenge.
+require_solver: warning
+
+# The limits Galvanize applies in production (instancer.resource_limits), so a
+# challenge needing more fails here instead of during the event.
+default_resource_limits:
+  cpus: "1"
+  memory: 512m
+  pids_limit: 512
+
+timeouts:
+  build: 1200
+  startup: 90
+  solve: 300
+
+# Per-challenge exceptions, keyed by challenge directory (globs ok).
+overrides:
+  challenges/web/heavy-app:
+    timeouts: {startup: 240}
+  challenges/misc/needs-gpu:
+    skip: [deploy, solve]
