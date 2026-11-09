@@ -1,0 +1,12 @@
+name: Image mismatch
+author: ci
+category: pwn
+description: challenge.yml names an image the build never produces.
+value: 1
+type: zync
+playbook_name: tcp
+deploy_parameters:
+  image: registry.invalid/polycyber/does-not-exist:latest
+  published_ports: [1337]
+flags:
+  - ctf{x}

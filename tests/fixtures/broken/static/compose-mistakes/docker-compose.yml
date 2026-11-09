@@ -1,0 +1,10 @@
+services:
+  web:
+    build: .
+    container_name: web
+    ports:
+      - "8000:80"
+    volumes:
+      - ./data:/data
+    labels:
+      - traefik.http.routers.web.rule=Host(`web.example.com`)

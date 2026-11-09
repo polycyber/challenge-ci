@@ -1,0 +1,12 @@
+name: Not HTTP
+author: ci
+category: web
+description: A raw TCP service deployed with the http playbook.
+value: 1
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: fixture-not-http
+  http_port: 1337
+flags:
+  - ctf{x}

@@ -1,0 +1,10 @@
+name: Offline OK
+author: ci
+category: crypto
+description: Base64 is not encryption.
+value: 50
+type: standard
+flags:
+  - ctf{offline_ok}
+files:
+  - handout/cipher.txt

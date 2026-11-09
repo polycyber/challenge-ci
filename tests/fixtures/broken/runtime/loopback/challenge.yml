@@ -1,0 +1,12 @@
+name: Loopback
+author: ci
+category: pwn
+description: Listens on 127.0.0.1 only.
+value: 1
+type: zync
+playbook_name: tcp
+deploy_parameters:
+  image: fixture-loopback
+  published_ports: [1337]
+flags:
+  - ctf{x}

@@ -1,0 +1,102 @@
+import pytest
+
+from challenge_ci import galvanize as gz
+from challenge_ci import yamlloc
+from challenge_ci.flags import FlagMatcher
+from challenge_ci.runtime import parse_proc_net
+
+
+def test_yaml_lines_and_duplicates():
+    y = yamlloc.loads("name: a\nflags:\n  - x\n  - y\nname: b\n")
+    assert y.line("flags", 1) == 4
+    assert y.duplicates == [(("name",), 1, 5)]
+
+
+@pytest.mark.parametrize("text,needle", [
+    ("author: !ntr'x\n", "YAML tag"),
+    ("flags: [ctf{x}]\n", "block list"),
+    ("description: a: b\n", "': '"),
+    ("name: a\n\tvalue: 1\n", "TAB"),
+])
+def test_yaml_error_hints(text, needle):
+    with pytest.raises(yamlloc.YamlError) as exc:
+        yamlloc.loads(text)
+    assert needle in exc.value.hint or needle in exc.value.message
+
+
+@pytest.mark.parametrize("raw,cport,proto,hint,host", [
+    (1337, 1337, "tcp", "", None),
+    ("53/udp", 53, "udp", "", None),
+    ("22/ssh", 22, "tcp", "ssh", None),
+    ("8080:80", 80, "tcp", "", 8080),
+    ("2222:22/ssh", 22, "tcp", "ssh", 2222),
+])
+def test_parse_port(raw, cport, proto, hint, host):
+    p = gz.parse_port(raw)
+    assert (p.container_port, p.protocol, p.hint, p.host_port) == (cport, proto, hint, host)
+
+
+@pytest.mark.parametrize("raw", [0, 70000, "abc", "", True, 1.5, "a:b:c:d"])
+def test_parse_port_rejects(raw):
+    with pytest.raises(ValueError):
+        gz.parse_port(raw)
+
+
+def test_proc_net_parsing():
+    text = """## tcp
+  sl  local_address rem_address   st
+   0: 0100007F:0539 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1
+   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1
+   2: 0100007F:1F91 0100007F:9999 01 00000000:00000000 00:00000000 00000000     0        0 1 1
+## tcp6
+   0: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A 0 0 0 0
+## udp
+   0: 00000000:0035 00000000:0000 07 0 0 0 0
+"""
+    assert parse_proc_net(text) == [("127.0.0.1", 1337, "tcp"), ("0.0.0.0", 8080, "tcp"), ("::", 80, "tcp"), ("0.0.0.0", 53, "udp")]
+
+
+def test_flag_matcher():
+    m = FlagMatcher.from_challenge({"flags": ["ctf{a}", {"type": "regex", "content": r"ctf\{b\d+\}"},
+                                             {"content": "ctf{CaSe}", "data": "case_insensitive"}]})
+    assert m.check("blah\nctf{a}\n").ok
+    assert m.check("the flag is ctf{a}!").ok
+    assert m.check("ctf{b42}").ok
+    assert m.check("CTF{case}").ok
+    v = m.check("ctf{A}")
+    assert not v.ok and "case" in v.message
+    assert "nothing" in m.check("").message
+    assert "no flag" in m.check("done").message
+
+
+def test_compose_inline_mapping_rejected(tmp_path):
+    with pytest.raises(gz.GalvanizeError) as exc:
+        gz.resolve_compose(tmp_path, {"compose_definition": {"services": {"a": {"image": "x"}}}})
+    assert exc.value.code == "E-COMPOSE-INLINE-TYPE"
+
+
+def test_tcp_deployment_render():
+    dep = gz.build_deployment({"playbook_name": "tcp", "deploy_parameters": {
+        "image": "img", "published_ports": [1337, "22/ssh", "53/udp"], "env": {"A": 1}}},
+        None, project="p", limits={"memory": "256m", "pids_limit": 100})
+    svc = dep.compose["services"]["tcp"]
+    assert svc["ports"] == ["1337", "22", "53/udp"]
+    assert svc["environment"] == {"A": "1"}
+    assert svc["deploy"]["resources"]["limits"] == {"memory": "256m", "pids": 100}
+    assert [(e.port, e.protocol, e.scheme) for e in dep.endpoints] == [(1337, "tcp", ""), (22, "tcp", "ssh"), (53, "udp", "")]
+    assert dep.endpoints[1].connection_info("h") == "ssh://h:22"
+
+
+def test_every_code_is_documented():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent
+    used = set()
+    for f in (root / "challenge_ci").glob("*.py"):
+        used |= set(re.findall(r'"([EWN]-[A-Z0-9-]+)"', f.read_text()))
+    doc = (root / "docs" / "errors.md").read_text()
+    anchors = {m.lower() for m in re.findall(r"^### ([EWN]-[A-Z0-9-]+)$", doc, re.M)}
+    anchors |= set(re.findall(r'<a id="([ewn]-[a-z0-9-]+)"></a>', doc))
+    missing = sorted(c for c in used if c.lower() not in anchors)
+    assert not missing, f"undocumented codes: {missing}"

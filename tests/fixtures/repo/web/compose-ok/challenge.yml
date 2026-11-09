@@ -1,0 +1,14 @@
+name: Compose OK
+author: ci
+category: web
+description: A front end that asks its back end for the flag.
+value: 200
+type: zync
+deploy_parameters:
+  unique: false
+  expose:
+    - service: front
+      port: 8080
+      type: http
+flags:
+  - ctf{compose_ok}

@@ -1,0 +1,12 @@
+name: Wrong port
+author: ci
+category: web
+description: http_port says 8080, the server uses 8000.
+value: 1
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: fixture-wrong-port
+  http_port: 8080
+flags:
+  - ctf{x}

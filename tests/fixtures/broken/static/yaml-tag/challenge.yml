@@ -1,0 +1,8 @@
+name: YAML tag
+author: !ntrus'!on
+category: pwn
+description: x
+value: 1
+type: standard
+flags:
+  - ctf{x}

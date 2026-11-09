@@ -1,0 +1,8 @@
+name: Wrong flag
+author: ci
+category: misc
+description: The solver finds an outdated flag.
+value: 1
+type: standard
+flags:
+  - ctf{the_real_flag}

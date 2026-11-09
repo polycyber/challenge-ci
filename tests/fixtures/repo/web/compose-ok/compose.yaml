@@ -1,0 +1,10 @@
+services:
+  front:
+    build: ./front
+    image: fixture-compose-ok-front
+    depends_on: [back]
+  back:
+    build: ./back
+    image: fixture-compose-ok-back
+    environment:
+      FLAG: ctf{compose_ok}

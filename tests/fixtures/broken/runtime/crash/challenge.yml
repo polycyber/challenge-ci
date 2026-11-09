@@ -1,0 +1,12 @@
+name: Crash
+author: ci
+category: pwn
+description: The entrypoint does not exist.
+value: 1
+type: zync
+playbook_name: tcp
+deploy_parameters:
+  image: fixture-crash
+  published_ports: [1337]
+flags:
+  - ctf{x}

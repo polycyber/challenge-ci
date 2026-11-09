@@ -1,0 +1,13 @@
+name: Exits
+author: ci
+category: pwn
+description: The server runs in the background, so the container stops at once.
+value: 1
+type: zync
+playbook_name: tcp
+deploy_parameters:
+  image: fixture-exits
+  published_ports:
+    - 1337
+flags:
+  - ctf{x}

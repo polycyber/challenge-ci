@@ -1,0 +1,14 @@
+name: HTTP OK
+author: ci
+category: web
+description: A website that hands out its flag at /flag.
+value: 100
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: fixture-http-ok
+  http_port: 8000
+  unique: false
+flags:
+  - ctf{http_ok}
+tags: [web]

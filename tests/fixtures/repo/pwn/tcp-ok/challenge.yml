@@ -1,0 +1,15 @@
+name: TCP OK
+author: ci
+category: pwn
+description: Say please.
+value: 100
+type: zync
+playbook_name: tcp
+deploy_parameters:
+  image: fixture-tcp-ok
+  published_ports:
+    - 1337
+flags:
+  - ctf{tcp_ok}
+requirements:
+  - Rules

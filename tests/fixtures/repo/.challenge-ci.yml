@@ -1,0 +1,7 @@
+flag_format: '^ctf\{.+\}$'
+categories: [web, pwn, crypto, misc]
+external_requirements: [Rules]
+required_files: [README.md]
+timeouts:
+  startup: 40
+  solve: 60

@@ -1,0 +1,11 @@
+name: Hardcoded solver
+author: ci
+category: web
+description: The solver targets localhost instead of the deployed instance.
+value: 1
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: fixture-hardcoded
+flags:
+  - ctf{x}

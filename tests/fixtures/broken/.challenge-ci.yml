@@ -1,0 +1,4 @@
+flag_format: '^ctf\{.+\}$'
+timeouts:
+  startup: 25
+  solve: 30

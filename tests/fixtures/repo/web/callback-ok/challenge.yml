@@ -1,0 +1,14 @@
+name: Callback OK
+author: ci
+category: web
+description: A bot visits the URL you report, with the flag in its query string.
+value: 100
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: fixture-callback-ok
+  http_port: 5000
+  env:
+    FLAG: ctf{callback_ok}
+flags:
+  - ctf{callback_ok}

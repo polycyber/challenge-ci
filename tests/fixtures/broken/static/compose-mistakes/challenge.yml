@@ -1,0 +1,13 @@
+name: Compose mistakes
+author: ci
+category: web
+description: A compose file written for a single server, not for Galvanize.
+value: 1
+type: zync
+deploy_parameters:
+  expose:
+    - service: wbe
+      port: 80
+      type: http
+flags:
+  - ctf{x}
