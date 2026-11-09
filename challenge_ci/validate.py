@@ -1,0 +1,673 @@
+"""Static checks on challenge.yml: ctfcli spec, Galvanize fields, repo rules.
+
+Nothing here runs Docker. Each check reports a Diagnostic with the line of
+challenge.yml it is about, a code documented in docs/errors.md, and a hint.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from . import galvanize as gz
+from .config import Config
+from .discovery import Challenge
+from .report import Reporter
+
+# ctfcli challenge spec (ctfcli/spec/challenge-example.yml, ctfcli 0.1.x).
+CTFCLI_KEYS = {
+    "name", "author", "category", "description", "attribution", "value", "type", "extra",
+    "image", "protocol", "host", "connection_info", "healthcheck", "solution", "attempts",
+    "logic", "flags", "topics", "tags", "files", "hints", "requirements", "next",
+    "scheduled_at", "module", "state", "version",
+}
+# Fields Galvanize/Zync read from the same file.
+GALVANIZE_KEYS = {"playbook_name", "deploy_parameters"}
+ALL_KEYS = CTFCLI_KEYS | GALVANIZE_KEYS
+
+FLAG_TYPES = {"static", "regex"}
+FLAG_DATA = {"case_sensitive", "case_insensitive", "", None}
+SOLVER_CANDIDATES = ("solve.py", "solve.sh", "solve")
+
+
+class Validator:
+    def __init__(self, repo_root: Path, cfg: Config, reporter: Reporter):
+        self.root = repo_root
+        self.cfg = cfg
+        self.r = reporter
+
+    # ── helpers ───────────────────────────────────────────────────────────
+    def _err(self, ch: Challenge, code: str, msg: str, *path: Any, hint: str = "", level: str = "error") -> None:
+        fn = {"error": self.r.error, "warning": self.r.warning, "notice": self.r.notice}[level]
+        fn(code, msg, hint=hint, file=ch.file, line=ch.line(*path) if path else ch.line(), challenge=ch.label)
+
+    def _type_name(self, v: Any) -> str:
+        return {bool: "true/false", int: "a number", float: "a decimal number", str: "text",
+                list: "a list", dict: "a mapping", type(None): "empty"}.get(type(v), type(v).__name__)
+
+    def _expect(self, ch: Challenge, key: str, value: Any, types: tuple, what: str, *path: Any) -> bool:
+        if isinstance(value, bool) and bool not in types:
+            ok = False
+        else:
+            ok = isinstance(value, types)
+        if not ok:
+            hint = ""
+            if isinstance(value, bool) and str in types:
+                hint = "YAML reads yes/no/on/off/true/false as booleans. Put the value in quotes."
+            elif isinstance(value, (int, float)) and str in types:
+                hint = "Put the value in quotes so YAML keeps it as text."
+            elif isinstance(value, str) and int in types:
+                hint = "Remove the quotes so YAML reads it as a number."
+            self._err(ch, "E-TYPE", f"'{key}' must be {what}, but it is {self._type_name(value)} ({value!r:.60})",
+                      *(path or (key,)), hint=hint)
+        return ok
+
+    # ── entry points ──────────────────────────────────────────────────────
+    def check(self, ch: Challenge) -> None:
+        if ch.load_error:
+            e = ch.load_error
+            self.r.error("E-YAML-SYNTAX", e.message, hint=e.hint, file=ch.file, line=e.line, challenge=ch.label)
+            return
+        if not isinstance(ch.loaded.data, dict):
+            self._err(ch, "E-YAML-ROOT", "challenge.yml must be a YAML mapping (key: value lines)",
+                      hint="Start from the example challenge.yml of this repository.")
+            return
+        for path, first, second in ch.loaded.duplicates:
+            self.r.error("E-YAML-DUPLICATE-KEY",
+                         f"'{'.'.join(map(str, path))}' is defined twice (lines {first} and {second}); YAML keeps only the last one",
+                         hint="Delete or merge one of the two.", file=ch.file, line=second, challenge=ch.label)
+        d = ch.data
+        self._keys(ch, d)
+        self._required(ch, d)
+        self._scoring(ch, d)
+        self._flags(ch, d)
+        self._lists(ch, d)
+        self._files(ch, d)
+        self._hints(ch, d)
+        self._misc(ch, d)
+        self._deploy(ch, d)
+        self._repo_rules(ch, d)
+
+    def check_cross(self, everything: list[Challenge], selected: list[Challenge]) -> None:
+        """Checks that need the whole repository (names, requirements)."""
+        sel = {c.rel for c in selected}
+        good = [c for c in everything if c.loaded and isinstance(c.loaded.data, dict) and c.name]
+        by_name: dict[str, list[Challenge]] = {}
+        for c in good:
+            by_name.setdefault(c.name, []).append(c)
+        for name, chs in by_name.items():
+            if len(chs) > 1:
+                for c in chs:
+                    if c.rel in sel:
+                        others = ", ".join(o.rel for o in chs if o is not c)
+                        self._err(c, "E-DUPLICATE-NAME",
+                                  f"another challenge is also named '{name}' ({others})", "name",
+                                  hint="Challenge names must be unique across the whole event: CTFd and "
+                                       "the deploy tooling look challenges up by name.")
+        known = set(by_name) | set(self.cfg.external_requirements)
+        lower = {n.lower(): n for n in known}
+        graph: dict[str, list[str]] = {}
+        for c in good:
+            reqs = _requirement_names(c.data.get("requirements"))
+            graph[c.name] = [r for r in reqs if isinstance(r, str)]
+            if c.rel not in sel:
+                continue
+            for i, r in enumerate(reqs):
+                if isinstance(r, int):
+                    self._err(c, "W-REQUIREMENT-ID", f"requirement {r} is a CTFd challenge ID; IDs differ between CTFd instances",
+                              "requirements", hint="Use the challenge name instead.", level="warning")
+                    continue
+                if r == c.name:
+                    self._err(c, "E-REQUIREMENT-SELF", "the challenge requires itself", "requirements")
+                elif r not in known:
+                    close = lower.get(r.lower()) or _suggest(r, known)
+                    hint = f"Did you mean '{close}'?" if close else (
+                        "Requirements use the exact `name:` of another challenge. If it only exists in CTFd "
+                        "(e.g. created by hand), add it to external_requirements in .challenge-ci.yml.")
+                    self._err(c, "E-REQUIREMENT-UNKNOWN", f"requirement '{r}' is not the name of any challenge in this repository",
+                              "requirements", hint=hint)
+            nxt = c.data.get("next")
+            if isinstance(nxt, str) and nxt not in known:
+                self._err(c, "E-NEXT-UNKNOWN", f"next: '{nxt}' is not the name of any challenge in this repository", "next",
+                          hint=f"Did you mean '{_suggest(nxt, known)}'?" if _suggest(nxt, known) else "")
+        # cycles
+        for cycle in _cycles(graph):
+            for c in good:
+                if c.name in cycle and c.rel in sel:
+                    self._err(c, "E-REQUIREMENT-CYCLE", "requirements form a cycle: " + " → ".join(cycle + [cycle[0]]),
+                              "requirements", hint="No challenge could ever be unlocked. Remove one of the requirements.")
+                    break
+
+    # ── individual checks ─────────────────────────────────────────────────
+    def _keys(self, ch: Challenge, d: dict) -> None:
+        for key in d:
+            if key not in ALL_KEYS:
+                sug = _suggest(str(key), ALL_KEYS)
+                hint = f"Did you mean '{sug}'?" if sug else (
+                    "Allowed keys are the ctfcli spec ones plus playbook_name and deploy_parameters. "
+                    "Plugin-specific CTFd fields go under `extra:`.")
+                if key in ("initial", "decay", "minimum", "function"):
+                    hint = f"For dynamic scoring, put it under extra: (extra:\n  {key}: ...)."
+                self._err(ch, "E-UNKNOWN-KEY", f"unknown key '{key}'", key, hint=hint)
+
+    def _required(self, ch: Challenge, d: dict) -> None:
+        for key in ("name", "author", "category", "description", "type"):
+            if key not in d or d[key] in (None, ""):
+                self._err(ch, "E-MISSING-FIELD", f"required field '{key}' is missing or empty",
+                          hint=f"Add `{key}: ...` to challenge.yml.")
+            elif key != "description":
+                self._expect(ch, key, d[key], (str,), "text")
+        if isinstance(d.get("description"), str) and not d["description"].strip():
+            self._err(ch, "E-MISSING-FIELD", "description is empty", "description")
+        name = d.get("name")
+        if isinstance(name, str) and name != name.strip():
+            self._err(ch, "E-NAME-WHITESPACE", "name has leading or trailing spaces", "name",
+                      hint="Remove them; requirements and CTFd lookups compare names exactly.")
+        t = d.get("type")
+        if isinstance(t, str) and t and t not in self.cfg.allowed_types:
+            sug = _suggest(t, self.cfg.allowed_types)
+            self._err(ch, "E-TYPE-UNKNOWN", f"type '{t}' is not one of: {', '.join(self.cfg.allowed_types)}", "type",
+                      hint=(f"Did you mean '{sug}'? " if sug else "") +
+                           "Use `zync` for challenges that need a deployed instance, `standard` otherwise.")
+        cat = d.get("category")
+        if self.cfg.categories and isinstance(cat, str) and cat not in self.cfg.categories:
+            sug = _suggest(cat, self.cfg.categories) or next((c for c in self.cfg.categories if c.lower() == cat.lower()), None)
+            self._err(ch, "E-CATEGORY", f"category '{cat}' is not one of this event's categories: {', '.join(self.cfg.categories)}",
+                      "category", hint=f"Did you mean '{sug}'?" if sug else "Pick one of the listed categories.")
+
+    def _scoring(self, ch: Challenge, d: dict) -> None:
+        t = d.get("type")
+        value = d.get("value")
+        extra = d.get("extra")
+        if extra is not None and not isinstance(extra, dict):
+            self._expect(ch, "extra", extra, (dict,), "a mapping")
+            extra = None
+        extra = extra or {}
+        if t == "dynamic":
+            for k in ("initial", "decay", "minimum"):
+                if k not in extra:
+                    self._err(ch, "E-DYNAMIC-SCORING", f"dynamic challenges need extra.{k}", "extra" if extra else "type",
+                              hint="extra:\n  initial: 500\n  decay: 15\n  minimum: 100")
+                elif self._expect(ch, f"extra.{k}", extra[k], (int,), "a whole number", "extra", k) and extra[k] < 0:
+                    self._err(ch, "E-DYNAMIC-SCORING", f"extra.{k} cannot be negative", "extra", k)
+            fn = extra.get("function")
+            if fn is not None and fn not in ("linear", "logarithmic"):
+                self._err(ch, "E-DYNAMIC-SCORING", f"extra.function must be linear or logarithmic, got {fn!r}", "extra", "function")
+            if isinstance(extra.get("initial"), int) and isinstance(extra.get("minimum"), int) and extra["minimum"] > extra["initial"]:
+                self._err(ch, "E-DYNAMIC-SCORING", "extra.minimum is larger than extra.initial", "extra", "minimum")
+        else:
+            if value is None:
+                self._err(ch, "E-MISSING-FIELD", "required field 'value' (points) is missing", hint="Add `value: 100` (or your event's default).")
+            elif self._expect(ch, "value", value, (int,), "a whole number of points") and value < 0:
+                self._err(ch, "E-TYPE", "value cannot be negative", "value")
+
+    def _flags(self, ch: Challenge, d: dict) -> None:
+        flags = d.get("flags")
+        if flags is None or flags == []:
+            self._err(ch, "E-NO-FLAG", "the challenge has no flags; nobody could solve it",
+                      hint="Add:\nflags:\n  - polycyber{...}")
+            return
+        if not self._expect(ch, "flags", flags, (list,), "a list"):
+            return
+        for i, f in enumerate(flags):
+            if isinstance(f, str):
+                content, ftype, data = f, "static", "case_sensitive"
+            elif isinstance(f, dict):
+                unknown = set(f) - {"type", "content", "data"}
+                if unknown:
+                    self._err(ch, "E-FLAG", f"flags[{i}] has unknown key(s): {', '.join(sorted(map(str, unknown)))}",
+                              "flags", i, hint="A flag mapping takes type (static|regex), content and data (case_sensitive|case_insensitive).")
+                content, ftype, data = f.get("content"), f.get("type", "static"), f.get("data")
+                if ftype not in FLAG_TYPES:
+                    self._err(ch, "E-FLAG", f"flags[{i}].type must be static or regex, got {ftype!r}", "flags", i)
+                    continue
+                if data not in FLAG_DATA:
+                    self._err(ch, "E-FLAG", f"flags[{i}].data must be case_sensitive or case_insensitive, got {data!r}", "flags", i)
+            else:
+                self._err(ch, "E-FLAG", f"flags[{i}] must be text or a mapping, got {self._type_name(f)}", "flags", i,
+                          hint="If the flag contains characters YAML treats specially, quote it: - \"polycyber{...}\"")
+                continue
+            if not isinstance(content, str) or not content:
+                self._err(ch, "E-FLAG", f"flags[{i}] has no content", "flags", i)
+                continue
+            if content != content.strip():
+                self._err(ch, "E-FLAG-WHITESPACE", f"flags[{i}] starts or ends with whitespace; players will not type it",
+                          "flags", i, hint="Remove the spaces/newline around the flag.")
+            if ftype == "regex":
+                try:
+                    re.compile(content)
+                except re.error as exc:
+                    self._err(ch, "E-FLAG", f"flags[{i}] is not a valid regex: {exc}", "flags", i)
+                continue
+            if self.cfg.flag_format and not re.match(self.cfg.flag_format, content, re.IGNORECASE):
+                self._err(ch, "E-FLAG-FORMAT", f"flags[{i}] does not match this event's flag format ({self.cfg.flag_format})",
+                          "flags", i, level=self.cfg.flag_format_level,
+                          hint=f"Flags of this repository must match the regex {self.cfg.flag_format} "
+                               "(flag_format in .challenge-ci.yml).")
+
+    def _lists(self, ch: Challenge, d: dict) -> None:
+        for key in ("tags", "topics"):
+            v = d.get(key)
+            if v is None:
+                continue
+            if self._expect(ch, key, v, (list,), "a list"):
+                for i, item in enumerate(v):
+                    if not isinstance(item, str):
+                        self._err(ch, "E-TYPE", f"{key}[{i}] must be text, got {self._type_name(item)} ({item!r:.40})", key, i,
+                                  hint="Quote it.")
+        reqs = d.get("requirements")
+        if reqs is not None:
+            if isinstance(reqs, dict):
+                unknown = set(reqs) - {"prerequisites", "anonymize"}
+                if unknown:
+                    self._err(ch, "E-REQUIREMENTS", f"requirements has unknown key(s): {', '.join(sorted(unknown))}", "requirements",
+                              hint="Use a list of names, or prerequisites: [...] with anonymize: true|false.")
+                if not isinstance(reqs.get("prerequisites", []), list):
+                    self._err(ch, "E-REQUIREMENTS", "requirements.prerequisites must be a list", "requirements")
+                if "anonymize" in reqs and not isinstance(reqs["anonymize"], bool):
+                    self._err(ch, "E-REQUIREMENTS", "requirements.anonymize must be true or false", "requirements")
+            elif not isinstance(reqs, list):
+                self._err(ch, "E-REQUIREMENTS", "requirements must be a list of challenge names", "requirements",
+                          hint="requirements:\n  - Other challenge name")
+            else:
+                for i, r in enumerate(reqs):
+                    if isinstance(r, bool) or not isinstance(r, (str, int)):
+                        self._err(ch, "E-REQUIREMENTS", f"requirements[{i}] must be a challenge name", "requirements", i)
+
+    def _files(self, ch: Challenge, d: dict) -> None:
+        files = d.get("files")
+        if files is None:
+            return
+        if not self._expect(ch, "files", files, (list,), "a list of paths"):
+            return
+        for i, f in enumerate(files):
+            if not isinstance(f, str) or not f.strip():
+                self._err(ch, "E-FILE", f"files[{i}] must be a path", "files", i)
+                continue
+            if f.startswith(("http://", "https://")):
+                continue
+            p = (ch.dir / f)
+            if Path(f).is_absolute() or not _inside(p, ch.dir):
+                self._err(ch, "E-FILE-OUTSIDE", f"files[{i}] '{f}' points outside the challenge directory", "files", i,
+                          hint="Copy the file into the challenge directory and use a relative path.")
+                continue
+            if not p.exists():
+                self._err(ch, "E-FILE-MISSING", f"files[{i}] '{f}' does not exist", "files", i,
+                          hint=_missing_file_hint(ch.dir, f))
+                continue
+            if p.is_dir():
+                self._err(ch, "E-FILE-DIR", f"files[{i}] '{f}' is a directory; CTFd only accepts files", "files", i,
+                          hint="Zip the directory and list the archive instead.")
+                continue
+            rel_parts = [x.lower() for x in p.resolve().relative_to(ch.dir.resolve()).parts]
+            if any(part in [s.lower() for s in self.cfg.solution_dirs] for part in rel_parts[:-1]):
+                self._err(ch, "E-FILE-SOLUTION", f"files[{i}] '{f}' is inside a solution directory and would be given to players",
+                          "files", i, hint="Players get every file listed here. Remove it, or move the handout out of the solution directory.")
+            size = p.stat().st_size
+            if size > 100 * 1024 * 1024:
+                self._err(ch, "W-FILE-LARGE", f"files[{i}] '{f}' is {size // (1024 * 1024)} MB", "files", i, level="warning",
+                          hint="Large handouts are slow to upload to CTFd and to download; consider hosting them elsewhere.")
+
+    def _hints(self, ch: Challenge, d: dict) -> None:
+        hints = d.get("hints")
+        if hints is None:
+            return
+        if not self._expect(ch, "hints", hints, (list,), "a list"):
+            return
+        keys = {h.get("key") for h in hints if isinstance(h, dict) and h.get("key")}
+        for i, h in enumerate(hints):
+            if isinstance(h, str):
+                continue
+            if not isinstance(h, dict):
+                self._err(ch, "E-HINT", f"hints[{i}] must be text or a mapping", "hints", i)
+                continue
+            unknown = set(h) - {"content", "cost", "title", "key", "requirements"}
+            if unknown:
+                self._err(ch, "E-HINT", f"hints[{i}] has unknown key(s): {', '.join(sorted(map(str, unknown)))}", "hints", i,
+                          hint="A hint takes content, cost, title, key and requirements.")
+            if not isinstance(h.get("content"), str) or not h.get("content"):
+                self._err(ch, "E-HINT", f"hints[{i}] has no content", "hints", i)
+            cost = h.get("cost", 0)
+            if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
+                self._err(ch, "E-HINT", f"hints[{i}].cost must be a whole number ≥ 0, got {cost!r}", "hints", i)
+            for r in h.get("requirements") or []:
+                if r not in keys:
+                    self._err(ch, "E-HINT", f"hints[{i}] requires hint key '{r}', which no hint declares", "hints", i,
+                              hint="Give the other hint `key: " + str(r) + "`.")
+
+    def _misc(self, ch: Challenge, d: dict) -> None:
+        if "attempts" in d and self._expect(ch, "attempts", d["attempts"], (int,), "a whole number") and d["attempts"] < 0:
+            self._err(ch, "E-TYPE", "attempts cannot be negative (0 means unlimited)", "attempts")
+        if "logic" in d and d["logic"] not in ("any", "all", "team"):
+            self._err(ch, "E-ENUM", f"logic must be any, all or team, got {d['logic']!r}", "logic")
+        if "state" in d and d["state"] not in ("hidden", "visible"):
+            self._err(ch, "E-ENUM", f"state must be hidden or visible, got {d['state']!r}", "state")
+        for key in ("connection_info", "attribution", "author", "module"):
+            if key in d and d[key] is not None and key != "author":
+                self._expect(ch, key, d[key], (str,), "text")
+        sa = d.get("scheduled_at")
+        if sa is not None:
+            try:
+                parsed = sa if isinstance(sa, datetime) else datetime.fromisoformat(str(sa))
+                if parsed.tzinfo is None:
+                    raise ValueError
+            except ValueError:
+                self._err(ch, "E-SCHEDULED-AT", f"scheduled_at must be an ISO 8601 date with a timezone, got {sa!r}", "scheduled_at",
+                          hint='e.g. scheduled_at: "2026-06-15T14:00:00-04:00"')
+        for key in ("healthcheck",):
+            v = d.get(key)
+            if v is None:
+                continue
+            if not self._expect(ch, key, v, (str,), "a path relative to challenge.yml"):
+                continue
+            p = ch.dir / v
+            if not _inside(p, ch.dir) or not p.is_file():
+                self._err(ch, "E-SOLVER-MISSING", f"{key}: '{v}' does not exist in the challenge directory", key,
+                          hint=_missing_file_hint(ch.dir, v))
+        sol = d.get("solution")
+        if sol is not None:
+            path = sol.get("path") if isinstance(sol, dict) else sol
+            if not isinstance(path, str) or not (ch.dir / path).is_file():
+                self._err(ch, "E-FILE-MISSING", f"solution: '{path}' does not exist", "solution",
+                          hint=_missing_file_hint(ch.dir, str(path)))
+            if isinstance(sol, dict) and sol.get("state") not in (None, "hidden", "visible", "solved"):
+                self._err(ch, "E-ENUM", "solution.state must be hidden, visible or solved", "solution")
+        if d.get("type") == "zync":
+            for key in ("image", "protocol", "host"):
+                if d.get(key) not in (None, ""):
+                    self._err(ch, "W-CTFCLI-DEPLOY-FIELD",
+                              f"top-level '{key}' is ctfcli's own deploy setting; Galvanize ignores it", key, level="warning",
+                              hint="Instanced challenges are configured under deploy_parameters (e.g. deploy_parameters.image).")
+
+    def _deploy(self, ch: Challenge, d: dict) -> None:
+        t = d.get("type")
+        params = d.get("deploy_parameters")
+        if t != "zync":
+            if params is not None or d.get("playbook_name"):
+                self._err(ch, "W-DEPLOY-IGNORED", f"deploy_parameters/playbook_name are only used by type: zync, this challenge is '{t}'",
+                          "deploy_parameters" if params is not None else "playbook_name", level="warning",
+                          hint="Set `type: zync` if players need their own instance; otherwise remove these fields.")
+            return
+        if params is None:
+            params = {}
+            if not gz.find_compose_file(ch.dir):
+                self._err(ch, "E-DEPLOY-MISSING", "type is zync but deploy_parameters is missing", "type",
+                          hint="Add deploy_parameters (image, and published_ports for tcp or http_port for http).")
+                return
+        if not isinstance(params, dict):
+            self._expect(ch, "deploy_parameters", params, (dict,), "a mapping")
+            return
+        for key in params:
+            if key not in gz.DEPLOY_PARAMETER_KEYS:
+                sug = _suggest(str(key), gz.DEPLOY_PARAMETER_KEYS)
+                self._err(ch, "E-UNKNOWN-DEPLOY-KEY", f"unknown deploy_parameters key '{key}'", "deploy_parameters", key,
+                          hint=(f"Did you mean '{sug}'? " if sug else "") + "Known keys: " + ", ".join(sorted(gz.DEPLOY_PARAMETER_KEYS)))
+        if "unique" in params and not isinstance(params["unique"], bool):
+            self._err(ch, "E-TYPE", f"deploy_parameters.unique must be true or false, got {params['unique']!r}", "deploy_parameters", "unique",
+                      hint="Galvanize treats anything but a real boolean as false. Remove the quotes.")
+        env = params.get("env")
+        if env is not None:
+            if not isinstance(env, dict):
+                self._err(ch, "E-TYPE", "deploy_parameters.env must be a mapping of VARIABLE: value", "deploy_parameters", "env",
+                          hint="env:\n  FLAG: polycyber{...}")
+            else:
+                for k, v in env.items():
+                    if isinstance(v, (dict, list)):
+                        self._err(ch, "E-TYPE", f"env.{k} must be a single value", "deploy_parameters", "env", k)
+        rl = params.get("resource_limits")
+        if rl is not None:
+            if not isinstance(rl, dict):
+                self._err(ch, "E-TYPE", "resource_limits must be a mapping (cpus, memory, pids_limit)", "deploy_parameters", "resource_limits")
+            else:
+                for k in rl:
+                    if k not in gz.RESOURCE_LIMIT_KEYS:
+                        self._err(ch, "E-UNKNOWN-DEPLOY-KEY", f"unknown resource_limits key '{k}'", "deploy_parameters", "resource_limits", k,
+                                  hint="Known keys: cpus (\"0.5\"), memory (\"256m\"), pids_limit (100).")
+                if "memory" in rl and not re.fullmatch(r"\d+(\.\d+)?[bkmgBKMG]?", str(rl["memory"])):
+                    self._err(ch, "E-TYPE", f"resource_limits.memory {rl['memory']!r} is not a Docker size like 512m or 1g",
+                              "deploy_parameters", "resource_limits", "memory")
+
+        try:
+            compose = gz.resolve_compose(ch.dir, params)
+        except gz.GalvanizeError as e:
+            self._err(ch, e.code, e.message, *(e.path or ("deploy_parameters",)), hint=e.hint)
+            if e.code != "E-COMPOSE-INLINE-TYPE":
+                return
+            # Keep checking with what Galvanize actually falls back to.
+            params = {k: v for k, v in params.items() if k != "compose_definition"}
+            try:
+                compose = gz.resolve_compose(ch.dir, params)
+            except gz.GalvanizeError:
+                return
+        try:
+            gz.parse_exposures(params)
+        except gz.GalvanizeError as e:
+            self._err(ch, e.code, e.message, *(e.path or ("deploy_parameters",)), hint=e.hint)
+            return
+
+        pb = gz.effective_playbook(d, compose)
+        if not pb:
+            self._err(ch, "E-PLAYBOOK-MISSING", "playbook_name is missing (and there is no compose file to default to custom_compose)",
+                      "deploy_parameters", hint="Set playbook_name: tcp (netcat-style port), http (website) or custom_compose (several containers).")
+            return
+        if pb not in self.cfg.playbooks:
+            sug = _suggest(pb, self.cfg.playbooks)
+            self._err(ch, "E-PLAYBOOK", f"playbook_name '{pb}' is not one of: {', '.join(self.cfg.playbooks)}", "playbook_name",
+                      hint=f"Did you mean '{sug}'?" if sug else "")
+            return
+
+        if pb in ("tcp", "http"):
+            image = params.get("image")
+            if not isinstance(image, str) or not image.strip():
+                self._err(ch, "E-IMAGE-MISSING", f"the {pb} playbook needs deploy_parameters.image", "deploy_parameters",
+                          hint="Set image to the tag of the image built from your Dockerfile, e.g. image: my-challenge "
+                               "(CI and the deploy tooling build your Dockerfile with that tag).")
+            elif not re.fullmatch(r"[a-z0-9]+([._/:@-][a-zA-Z0-9]+)*", image):
+                self._err(ch, "E-IMAGE-NAME", f"'{image}' is not a valid Docker image name", "deploy_parameters", "image",
+                          hint="Image names are lowercase: letters, digits, '.', '-', '_', '/', and an optional :tag.")
+            if compose is not None and compose.file is not None:
+                self._err(ch, "N-COMPOSE-BUILD-ONLY",
+                          f"{compose.origin} is only used to build images: the {pb} playbook deploys the single image "
+                          f"'{image}', so the rest of the compose file (ports, volumes, other services) is ignored during the event",
+                          "playbook_name", level="notice")
+
+        if pb == "tcp":
+            ports = params.get("published_ports")
+            if not ports:
+                self._err(ch, "E-PORTS-MISSING", "the tcp playbook needs deploy_parameters.published_ports, otherwise the deployment fails",
+                          "deploy_parameters", hint="List the port(s) your container listens on:\npublished_ports:\n  - 1337")
+            elif not isinstance(ports, list):
+                self._err(ch, "E-PORTS", "published_ports must be a list", "deploy_parameters", "published_ports",
+                          hint="published_ports:\n  - 1337")
+            else:
+                for i, p in enumerate(ports):
+                    try:
+                        spec = gz.parse_port(p)
+                    except ValueError as exc:
+                        self._err(ch, "E-PORTS", f"published_ports[{i}] {exc}", "deploy_parameters", "published_ports", i,
+                                  hint='Use 1337, "53/udp", "22/ssh" (protocol hint) or "8080:80" (host:container).')
+                        continue
+                    if spec.host_port is not None and not params.get("unique"):
+                        self._err(ch, "E-PORTS-FIXED-HOST", f"published_ports[{i}] '{p}' fixes the host port, so a second team's instance "
+                                  "could not start", "deploy_parameters", "published_ports", i,
+                                  hint=f"Only give the container port ({spec.container_port}); Galvanize picks a free host port.")
+        elif pb == "http":
+            hp = params.get("http_port")
+            if hp is not None and (isinstance(hp, bool) or not isinstance(hp, int) or not 1 <= hp <= 65535):
+                self._err(ch, "E-TYPE", f"http_port must be a port number, got {hp!r}", "deploy_parameters", "http_port",
+                          hint="The port your web server listens on inside the container (default 80).")
+            if "published_ports" in params:
+                self._err(ch, "W-PORTS-IGNORED", "published_ports is ignored by the http playbook (players reach the site over HTTPS)",
+                          "deploy_parameters", "published_ports", level="warning",
+                          hint="Use http_port for the port the web server listens on.")
+        elif pb == "custom_compose":
+            if compose is None:
+                self._err(ch, "E-COMPOSE-MISSING", "the custom_compose playbook needs a compose file or compose_definition",
+                          "playbook_name", hint="Put a compose.yaml (or docker-compose.yml) next to challenge.yml.")
+                return
+            self._compose_rules(ch, params, compose)
+            for k in ("image", "published_ports", "http_port"):
+                if k in params:
+                    self._err(ch, "W-PORTS-IGNORED", f"deploy_parameters.{k} is ignored by the custom_compose playbook",
+                              "deploy_parameters", k, level="warning",
+                              hint="With custom_compose, images come from the compose file and players reach services through `expose`.")
+
+    def _compose_rules(self, ch: Challenge, params: dict, compose: gz.ComposeSource) -> None:
+        services = compose.data["services"]
+        exposures = gz.parse_exposures(params)
+        cloc = None
+        if compose.file is not None:
+            from . import yamlloc
+            try:
+                cloc = yamlloc.load(compose.file)
+            except yamlloc.YamlError:
+                cloc = None
+
+        def cerr(code: str, msg: str, *cpath: Any, hint: str = "", level: str = "error") -> None:
+            if cloc is None:
+                self._err(ch, code, f"{msg} (in {compose.origin})", "deploy_parameters", hint=hint, level=level)
+                return
+            fn = {"error": self.r.error, "warning": self.r.warning, "notice": self.r.notice}[level]
+            fn(code, msg, hint=hint, file=compose.file, line=cloc.line(*cpath), challenge=ch.label)
+
+        for exp in exposures:
+            if exp.service not in services:
+                sug = _suggest(exp.service, services)
+                self._err(ch, "E-EXPOSE", f"expose references service '{exp.service}', which is not in {compose.origin}",
+                          "deploy_parameters", "expose", hint=(f"Did you mean '{sug}'? " if sug else "") +
+                          f"Services: {', '.join(services)}")
+        if not exposures:
+            self._err(ch, "W-NO-EXPOSE", "no `expose` entry: Galvanize will not route any service to players",
+                      "deploy_parameters", level="warning",
+                      hint="Declare the player-facing service(s):\nexpose:\n  - service: web\n    port: 80\n    type: http")
+        unique = bool(params.get("unique"))
+        nets = compose.data.get("networks") or {}
+        for name, svc in services.items():
+            if not isinstance(svc, dict):
+                cerr("E-COMPOSE-INVALID", f"service '{name}' is empty or not a mapping", "services", name)
+                continue
+            if "image" not in svc and "build" in svc:
+                tag = gz.injected_tag(ch.dir, name)
+                cerr("W-COMPOSE-NO-IMAGE", f"service '{name}' has build: but no image:. Galvanize only receives the compose "
+                          f"text, so it relies on the deploy tooling tagging it '{tag}'", "services", name, "build", level="warning",
+                          hint=f"Add `image: {tag}` (or any name) next to build: so the built image and the deployed one match explicitly.")
+            elif "image" not in svc:
+                cerr("E-COMPOSE-NO-IMAGE", f"service '{name}' has neither image: nor build:", "services", name)
+            if "container_name" in svc:
+                cerr("E-COMPOSE-CONTAINER-NAME", f"service '{name}' sets container_name: '{svc['container_name']}'",
+                     "services", name, "container_name", hint="Each team gets its own copy of the project; a fixed container name makes every "
+                          "deployment after the first fail. Remove container_name.")
+            for p in svc.get("ports") or []:
+                if (isinstance(p, str) and p.count(":") >= 1) or (isinstance(p, dict) and p.get("published")):
+                    cerr("E-PORTS-FIXED-HOST" if not unique else "W-PORTS-FIXED-HOST",
+                              f"service '{name}' publishes a fixed host port ({p})", "services", name, "ports",
+                              level="error" if not unique else "warning",
+                              hint="Remove ports: and declare the service in deploy_parameters.expose (type tcp); "
+                                   "Galvanize then publishes it on a free port.")
+            labels = svc.get("labels") or {}
+            text = " ".join(labels if isinstance(labels, list) else [f"{k}={v}" for k, v in labels.items()])
+            if "traefik.http.routers." in text and "Host(" in text:
+                cerr("W-COMPOSE-TRAEFIK-LABELS", f"service '{name}' hard-codes Traefik routing labels", "services", name, "labels",
+                          level="warning", hint="A fixed Host() rule is shared by every team's instance. Remove the labels and "
+                          "use expose (type: http): Galvanize generates a unique host per instance.")
+            for vol in svc.get("volumes") or []:
+                src = vol.get("source") if isinstance(vol, dict) else str(vol).split(":")[0]
+                if isinstance(src, str) and (src.startswith(".") or src.startswith("/")):
+                    cerr("E-COMPOSE-BIND-MOUNT", f"service '{name}' mounts '{src}' from the host", "services", name, "volumes",
+                              hint="Galvanize deploys only the compose text on the Docker host; your files are not there. "
+                                   "COPY them into the image in the Dockerfile instead.")
+        for net, spec in nets.items():
+            if isinstance(spec, dict) and spec.get("external") and net != self.cfg.traefik_network:
+                cerr("W-COMPOSE-EXTERNAL-NETWORK", f"network '{net}' is external: it must already exist on the event's Docker host",
+                     "networks", net, level="warning",
+                          hint="Galvanize connects services to Traefik itself when they are listed in expose; drop the external network.")
+
+    def _repo_rules(self, ch: Challenge, d: dict) -> None:
+        for pattern in self.cfg.required_files:
+            alternatives = [a.strip() for a in pattern.split("|")]
+            if not any(list(ch.dir.glob(a)) for a in alternatives):
+                self._err(ch, "E-REQUIRED-FILE", f"missing required file: {' or '.join(alternatives)}",
+                          hint="This repository requires it for every challenge (see required_files in .challenge-ci.yml).")
+        if self.cfg.require_solver != "off" and not solver_path(ch):
+            self._err(ch, "E-SOLVER-REQUIRED", "no solver script found", level=self.cfg.require_solver,
+                      hint="Add solution/solve.py (see the solver spec) or set healthcheck: in challenge.yml.")
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def solver_path(ch: Challenge) -> Path | None:
+    hc = ch.data.get("healthcheck")
+    if isinstance(hc, str) and (ch.dir / hc).is_file():
+        return ch.dir / hc
+    for d in ("solution", "solutions", "writeup"):
+        for name in SOLVER_CANDIDATES:
+            p = ch.dir / d / name
+            if p.is_file():
+                return p
+    return None
+
+
+def _requirement_names(reqs: Any) -> list:
+    if isinstance(reqs, dict):
+        reqs = reqs.get("prerequisites") or []
+    if not isinstance(reqs, list):
+        return []
+    return [r for r in reqs if isinstance(r, (str, int)) and not isinstance(r, bool)]
+
+
+def _suggest(word: str, options) -> str | None:
+    m = difflib.get_close_matches(word, list(options), n=1, cutoff=0.6)
+    return m[0] if m else None
+
+
+def _inside(p: Path, base: Path) -> bool:
+    try:
+        p.resolve().relative_to(base.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _missing_file_hint(base: Path, rel: str) -> str:
+    import subprocess
+    try:
+        ignored = subprocess.run(["git", "-C", str(base), "check-ignore", "-v", rel], capture_output=True, text=True)
+        if ignored.returncode == 0 and ignored.stdout.strip():
+            rule = ignored.stdout.split("\t")[0]
+            return (f"The file is excluded by a .gitignore rule ({rule}), so it was never committed. "
+                    f"Force-add it with `git add -f {rel}` or change the rule.")
+    except OSError:
+        pass
+    target = Path(rel).name.lower()
+    found = [p for p in base.rglob("*") if p.is_file() and p.name.lower() == target]
+    if found:
+        return "Paths are relative to challenge.yml and case-sensitive. Found: " + ", ".join(
+            str(p.relative_to(base)) for p in found[:3])
+    return "Paths are relative to the directory holding challenge.yml (and case-sensitive on the servers)."
+
+
+def _cycles(graph: dict[str, list[str]]) -> list[list[str]]:
+    seen: set[str] = set()
+    out: list[list[str]] = []
+    stack: list[str] = []
+    on_stack: set[str] = set()
+
+    def visit(n: str) -> None:
+        seen.add(n)
+        stack.append(n)
+        on_stack.add(n)
+        for m in graph.get(n, []):
+            if m in on_stack:
+                out.append(stack[stack.index(m):])
+            elif m not in seen and m in graph:
+                visit(m)
+        stack.pop()
+        on_stack.discard(n)
+
+    for n in sorted(graph):
+        if n not in seen:
+            visit(n)
+    return out

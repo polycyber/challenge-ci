@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "challenge-ci"
+dynamic = ["version"]
+description = "Checks CTF challenges: challenge.yml (ctfcli spec + Galvanize fields), Docker build, deployment, open ports and solver."
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+challenge-ci = "challenge_ci.cli:main"
+
+[tool.setuptools]
+packages = ["challenge_ci"]
+
+[tool.setuptools.dynamic]
+version = { attr = "challenge_ci.__version__" }
+
+[tool.setuptools.package-data]
+challenge_ci = ["solver/Dockerfile", "solver/requirements.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["docker: needs a working Docker engine"]
