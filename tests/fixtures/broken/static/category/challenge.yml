@@ -1,0 +1,8 @@
+name: Category
+author: ci
+category: Stegano
+description: x
+value: 1
+type: standard
+flags:
+  - ctf{x}
