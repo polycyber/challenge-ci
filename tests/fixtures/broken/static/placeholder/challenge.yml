@@ -1,0 +1,8 @@
+name: Nom du défi
+author: Auteur·e
+category: misc
+description: x
+value: 1
+type: standard
+flags:
+  - ctf{placeholder}

@@ -7,15 +7,19 @@ challenge.yml it is about, a code documented in docs/errors.md, and a hint.
 from __future__ import annotations
 
 import difflib
+import os
 import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import dockerref
+import yaml
+
+from . import dockerfile, dockerref
 from . import galvanize as gz
 from .config import Config
 from .discovery import Challenge
+from .flags import _CANDIDATE, FlagMatcher, _describe_gap
 from .report import Reporter
 
 # ctfcli challenge spec (ctfcli/spec/challenge-example.yml, ctfcli 0.1.x).
@@ -91,6 +95,13 @@ class Validator:
         self._misc(ch, d)
         self._deploy(ch, d)
         self._repo_rules(ch, d)
+        self._placeholders(ch, d)
+        self._ctfd_limits(ch, d)
+        self._required_tags(ch, d)
+        self._relative_links(ch, d)
+        self._deployed_flags(ch, d)
+        self._solution_flag(ch, d)
+        self._dockerfiles(ch, d)
 
     def check_cross(self, everything: list[Challenge], selected: list[Challenge]) -> None:
         """Checks that need the whole repository (names, requirements)."""
@@ -108,6 +119,19 @@ class Validator:
                                   f"another challenge is also named '{name}' ({others})", "name",
                                   hint="Challenge names must be unique across the whole event: CTFd and "
                                        "the deploy tooling look challenges up by name.")
+        by_flag: dict[str, list[Challenge]] = {}
+        for c in good:
+            for f in _static_flags(c.data):
+                by_flag.setdefault(f.lower(), []).append(c)
+        for chs in by_flag.values():
+            uniq = list({c.rel: c for c in chs}.values())
+            if len(uniq) > 1:
+                for c in uniq:
+                    if c.rel in sel:
+                        others = ", ".join(o.rel for o in uniq if o is not c)
+                        self._err(c, "E-FLAG-DUPLICATE", f"one of its flags is also a flag of {others}", "flags",
+                                  hint="Solving one challenge would also solve the other. Give each challenge its own flag "
+                                       "(usually a copy-paste from another challenge or from the template).")
         known = set(by_name) | set(self.cfg.external_requirements)
         lower = {n.lower(): n for n in known}
         graph: dict[str, list[str]] = {}
@@ -335,6 +359,11 @@ class Validator:
             cost = h.get("cost", 0)
             if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
                 self._err(ch, "E-HINT", f"hints[{i}].cost must be a whole number ≥ 0, got {cost!r}", "hints", i)
+            else:
+                worth = d.get("value") if d.get("type") != "dynamic" else (d.get("extra") or {}).get("initial")
+                if isinstance(worth, int) and not isinstance(worth, bool) and cost > worth:
+                    self._err(ch, "W-HINT-COST", f"hints[{i}] costs {cost} points, more than the challenge is worth ({worth})",
+                              "hints", i, level="warning", hint="Nobody gains anything by buying it; lower the cost.")
             for r in h.get("requirements") or []:
                 if r not in keys:
                     self._err(ch, "E-HINT", f"hints[{i}] requires hint key '{r}', which no hint declares", "hints", i,
@@ -551,6 +580,7 @@ class Validator:
                       hint="Declare the player-facing service(s):\nexpose:\n  - service: web\n    port: 80\n    type: http")
         unique = bool(params.get("unique"))
         nets = compose.data.get("networks") or {}
+        built_tags = self._built_tags(ch, params)
         for name, svc in services.items():
             if not isinstance(svc, dict):
                 cerr("E-COMPOSE-INVALID", f"service '{name}' is empty or not a mapping", "services", name)
@@ -586,15 +616,44 @@ class Validator:
                           "use expose (type: http): Galvanize generates a unique host per instance.")
             for vol in svc.get("volumes") or []:
                 src = vol.get("source") if isinstance(vol, dict) else str(vol).split(":")[0]
-                if isinstance(src, str) and (src.startswith(".") or src.startswith("/")):
+                if (isinstance(src, str) and (src.startswith(".") or src.startswith("/"))
+                        and not src.rstrip("/").endswith("docker.sock")):  # reported as E-COMPOSE-DANGEROUS
                     cerr("E-COMPOSE-BIND-MOUNT", f"service '{name}' mounts '{src}' from the host", "services", name, "volumes",
                               hint="Galvanize deploys only the compose text on the Docker host; your files are not there. "
                                    "COPY them into the image in the Dockerfile instead.")
+            for problem, key in _dangerous_settings(svc):
+                cerr("E-COMPOSE-DANGEROUS", f"service '{name}' {problem}", "services", name, key, hint=_DANGEROUS_HINT)
+            caps = [str(c).upper().removeprefix("CAP_") for c in svc.get("cap_add") or []]
+            mild = [c for c in caps if c not in _DANGEROUS_CAPS]
+            if mild:
+                cerr("W-COMPOSE-CAP-ADD", f"service '{name}' adds capabilities {', '.join(mild)}", "services", name, "cap_add",
+                     level="warning", hint="Every added capability widens what a player who gets code execution can do on "
+                     "the event host. Keep only what the challenge needs.")
+        for kind in ("volumes", "networks"):
+            for res_name, spec in (compose.data.get(kind) or {}).items():
+                if isinstance(spec, dict) and spec.get("name") and not spec.get("external"):
+                    cerr("W-COMPOSE-FIXED-NAME", f"{kind[:-1]} '{res_name}' has a fixed name ('{spec['name']}'), so every "
+                         "team's instance would share it", kind, res_name, level="warning",
+                         hint="Remove `name:`; Docker Compose then prefixes it with each instance's project name. "
+                              "A shared volume leaks one team's state to the others.")
         for net, spec in nets.items():
             if isinstance(spec, dict) and spec.get("external") and net != self.cfg.traefik_network:
                 cerr("W-COMPOSE-EXTERNAL-NETWORK", f"network '{net}' is external: it must already exist on the event's Docker host",
                      "networks", net, level="warning",
                           hint="Galvanize connects services to Traefik itself when they are listed in expose; drop the external network.")
+
+    def _built_tags(self, ch: Challenge, params: dict) -> set[str]:
+        """Image names this challenge builds itself (compose build: services, as challenges.sh tags them)."""
+        explicit = params.get("compose_file")
+        f = ch.dir / explicit if isinstance(explicit, str) and (ch.dir / explicit).is_file() else gz.find_compose_file(ch.dir)
+        if f is None:
+            return set()
+        try:
+            services = (yaml.safe_load(f.read_text(encoding="utf-8")) or {}).get("services") or {}
+        except (yaml.YAMLError, AttributeError):
+            return set()
+        return {(svc.get("image") or gz.injected_tag(ch.dir, name)) for name, svc in services.items()
+                if isinstance(svc, dict) and svc.get("build")}
 
     def _image_problem(self, image: str, built: bool) -> str | None:
         """Why `image` cannot be used, or None. `built`: challenges.sh builds and tags it."""
@@ -609,6 +668,243 @@ class Validator:
         if why:
             self._err(ch, "E-IMAGE-NAME", f"'{image}' is not a valid Docker image name: {why}", *path, hint=_IMAGE_HINT)
 
+    # ── template leftovers, CTFd limits, tags, links ──────────────────────
+    def _text_fields(self, d: dict):
+        """(path, text) of every player-visible text field."""
+        for key in ("name", "author", "category", "description", "connection_info", "attribution"):
+            if isinstance(d.get(key), str):
+                yield (key,), d[key]
+        for i, f in enumerate(d.get("flags") or []):
+            content = f if isinstance(f, str) else (f.get("content") if isinstance(f, dict) else None)
+            if isinstance(content, str):
+                yield ("flags", i), content
+        for key in ("tags", "topics"):
+            for i, t in enumerate(d.get(key) or []):
+                if isinstance(t, str):
+                    yield (key, i), t
+        for i, h in enumerate(d.get("hints") or []):
+            if isinstance(h, str):
+                yield ("hints", i), h
+            elif isinstance(h, dict):
+                for k in ("title", "content"):
+                    if isinstance(h.get(k), str):
+                        yield ("hints", i), h[k]
+
+    def _placeholders(self, ch: Challenge, d: dict) -> None:
+        if not self.cfg.placeholders:
+            return
+        rx = re.compile("|".join(rf"(?<!\w){re.escape(p)}(?!\w)" for p in self.cfg.placeholders), re.IGNORECASE)
+        for path, text in self._text_fields(d):
+            m = rx.search(text)
+            if m:
+                where = path[0] if len(path) == 1 else f"{path[0]}[{path[1]}]"
+                self._err(ch, "E-PLACEHOLDER", f"{where} still contains template text: '{m.group(0)}'", *path,
+                          hint="Replace the example content with this challenge's own. (The list of template "
+                               "markers is `placeholders` in .challenge-ci.yml.)")
+
+    def _ctfd_limits(self, ch: Challenge, d: dict) -> None:
+        def over(text: Any, limit: int, what: str, *path: Any) -> None:
+            if isinstance(text, str) and len(text) > limit:
+                self._err(ch, "E-CTFD-LIMIT", f"{what} is {len(text)} characters long; CTFd stores at most {limit}", *path,
+                          hint="CTFd would refuse the challenge when it is imported. Shorten it.")
+        over(d.get("name"), 80, "name", "name")
+        over(d.get("category"), 80, "category", "category")
+        over(d.get("type"), 80, "type", "type")
+        for i, t in enumerate(d.get("tags") or []):
+            over(t, 80, f"tags[{i}]", "tags", i)
+        for i, t in enumerate(d.get("topics") or []):
+            over(t, 255, f"topics[{i}]", "topics", i)
+        for i, h in enumerate(d.get("hints") or []):
+            if isinstance(h, dict):
+                over(h.get("title"), 80, f"hints[{i}].title", "hints", i)
+
+    def _required_tags(self, ch: Challenge, d: dict) -> None:
+        tags = [t for t in d.get("tags") or [] if isinstance(t, str)]
+        for rule in self.cfg.required_tags or []:
+            rx = re.compile(rule["pattern"])
+            if any(rx.fullmatch(t.strip()) for t in tags):
+                continue
+            example = rule.get("example")
+            prefix = (rule.get("prefix") or "").lower()
+            near = [t for t in tags if prefix and t.strip().lower().startswith(prefix)]
+            if near:
+                self._err(ch, "E-TAG-MALFORMED", f"tag '{near[0]}' is not a valid {rule['name']}", "tags",
+                          d["tags"].index(near[0]), hint=(f"Expected something like {example}. " if example else "")
+                          + f"It must match {rule['pattern']}.")
+            else:
+                self._err(ch, "E-TAG-REQUIRED", f"no {rule['name']} tag", "tags" if "tags" in d else "name",
+                          hint=(f"Add a tag such as {example} under tags:. " if example else f"Add a tag matching {rule['pattern']}. ")
+                               + "This repository requires it (required_tags in .challenge-ci.yml).")
+
+    _LINK = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)|(?:src|href)\s*=\s*[\"']([^\"']+)", re.IGNORECASE)
+
+    def _relative_links(self, ch: Challenge, d: dict) -> None:
+        for path, text in self._text_fields(d):
+            if path[0] not in ("description", "hints"):
+                continue
+            for m in self._LINK.finditer(text):
+                url = m.group(1) or m.group(2)
+                if re.match(r"^([a-z][a-z0-9+.-]*:|/|#|\{)", url, re.IGNORECASE):
+                    continue
+                self._err(ch, "W-RELATIVE-LINK", f"{path[0]} links to the relative path '{url}', which will not load in CTFd",
+                          *path, level="warning",
+                          hint="CTFd shows the description on its own pages, not next to your files. Use an absolute URL, "
+                               "list the file under files: and point to it once uploaded, or a ctfcli media placeholder {media/...}.")
+
+    # ── flags in what is deployed, and in the writeup ─────────────────────
+    def _deployed_flags(self, ch: Challenge, d: dict) -> None:
+        if d.get("type") != "zync" or not isinstance(d.get("deploy_parameters"), dict):
+            return
+        matcher = FlagMatcher.from_challenge(d)
+        if not matcher.flags:
+            return
+        params = d["deploy_parameters"]
+        try:
+            compose = gz.resolve_compose(ch.dir, params)
+        except gz.GalvanizeError:
+            compose = None
+        playbook = gz.effective_playbook(d, compose)
+        overridden: set[str] = set()
+
+        def check(value: Any, source: str, file: Path | None, line: int | None, from_file: bool = False) -> None:
+            if not isinstance(value, str) or not value.strip() or "$" in value:
+                return
+            value = value.strip()
+            if from_file and not _CANDIDATE.fullmatch(value):
+                return  # not a flag at all (e.g. a decoy message)
+            if matcher.check(value).ok:
+                return
+            statics = matcher.static_values()
+            gap = (" (" + min((_describe_gap(value, f) for f in statics), key=len) + ")") if statics else ""
+            if from_file:
+                self.r.warning("W-FLAG-FILE-MISMATCH", f"{source} holds a flag that is not in challenge.yml{gap}",
+                               hint="Fine if it is a decoy on purpose; otherwise the deployed challenge serves another "
+                                    "flag than the one CTFd accepts. (The real flag is not shown here.)",
+                               file=file or ch.file, line=line, challenge=ch.label)
+                return
+            self.r.error("E-FLAG-MISMATCH", f"{source} sets a flag that is not in challenge.yml{gap}",
+                         hint="The deployed challenge would serve another flag than the one CTFd accepts. "
+                              "Make them identical (the real flag is not shown here).",
+                         file=file or ch.file, line=line, challenge=ch.label)
+
+        if playbook in ("tcp", "http"):
+            env = params.get("env") if isinstance(params.get("env"), dict) else {}
+            for k, v in env.items():
+                if _FLAG_VAR.fullmatch(str(k)):
+                    overridden.add(str(k))
+                    check(None if v is None else str(v), f"deploy_parameters.env.{k}", None, ch.line("deploy_parameters", "env", k))
+        elif playbook == "custom_compose" and compose is not None:
+            for name, svc in (compose.data.get("services") or {}).items():
+                for k, v in _compose_env(svc).items():
+                    if _FLAG_VAR.fullmatch(k):
+                        overridden.add(k)
+                        check(v, f"service '{name}' environment {k}", compose.file,
+                              None if compose.file else ch.line("deploy_parameters", "compose_definition"))
+        for dockerfile_path, context in self._built_dockerfiles(ch, params):
+            instrs = dockerfile.parse(dockerfile_path)
+            for k, v, line in dockerfile.env_values(instrs):
+                if _FLAG_VAR.fullmatch(k) and k not in overridden:
+                    check(v, f"{dockerfile_path.name} {k}", dockerfile_path, line)
+            for copied in dockerfile.copied_sources(instrs, context):
+                for f in _flag_files(copied.source):
+                    try:
+                        content = f.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    if content.strip() and len(content) < 4096:
+                        check(content, f"{f.relative_to(ch.dir) if _inside(f, ch.dir) else f.name} (copied into the image)",
+                              f, 1, from_file=True)
+
+    def _solution_flag(self, ch: Challenge, d: dict) -> None:
+        matcher = FlagMatcher.from_challenge(d)
+        if not matcher.flags:
+            return
+        writeup = next((ch.dir / p for p in ("solution/README.md", "solution.md", "solutions/README.md", "writeup/README.md",
+                                             "SOLUTION.md", "SOLUTIONS.md") if (ch.dir / p).is_file()), None)
+        if writeup is None:
+            return
+        text = writeup.read_text(encoding="utf-8", errors="replace")
+        found = _CANDIDATE.findall(text)
+        if any(matcher.check(f).ok for f in found) or any(f.lower() in text.lower() for f in matcher.static_values()):
+            return
+        if found:
+            self.r.warning("W-SOLUTION-FLAG", f"{writeup.relative_to(ch.dir)} gives a flag that is not in challenge.yml",
+                           hint="The writeup is handed to players after the event; make its flag the real one.",
+                           file=writeup, challenge=ch.label)
+
+    # ── Dockerfiles and scripts ───────────────────────────────────────────
+    def _built_dockerfiles(self, ch: Challenge, params: dict) -> list[tuple[Path, Path]]:
+        """(Dockerfile, build context) of every image built for this challenge, like challenges.sh."""
+        compose_file = None
+        explicit = params.get("compose_file")
+        if isinstance(explicit, str) and (ch.dir / explicit).is_file():
+            compose_file = ch.dir / explicit
+        else:
+            compose_file = gz.find_compose_file(ch.dir)
+        out = []
+        if compose_file is not None:
+            try:
+                services = (yaml.safe_load(compose_file.read_text(encoding="utf-8")) or {}).get("services") or {}
+            except (yaml.YAMLError, AttributeError):
+                services = {}
+            for svc in services.values() if isinstance(services, dict) else []:
+                build = svc.get("build") if isinstance(svc, dict) else None
+                if isinstance(build, str):
+                    ctx, df = compose_file.parent / build, "Dockerfile"
+                elif isinstance(build, dict):
+                    ctx, df = compose_file.parent / str(build.get("context", ".")), str(build.get("dockerfile", "Dockerfile"))
+                else:
+                    continue
+                if (ctx / df).is_file():
+                    out.append((ctx / df, ctx))
+            if out:
+                return out
+        for name in ["Dockerfile"] + sorted(p.name for p in ch.dir.glob("[Dd]ockerfile*")):
+            if (ch.dir / name).is_file():
+                return [(ch.dir / name, ch.dir)]
+        return []
+
+    def _dockerfiles(self, ch: Challenge, d: dict) -> None:
+        params = d.get("deploy_parameters") if isinstance(d.get("deploy_parameters"), dict) else {}
+        targets = self._built_dockerfiles(ch, params) if d.get("type") == "zync" else []
+        solver = solver_path(ch)
+        if solver is not None and (solver.parent / "Dockerfile").is_file():
+            targets.append((solver.parent / "Dockerfile", solver.parent))
+        scripts: dict[Path, None] = {}
+        for df, ctx in targets:
+            instrs = dockerfile.parse(df)
+            for base in dockerfile.base_images(instrs):
+                if dockerfile.unpinned(base.image):
+                    self.r.warning("W-BASE-UNPINNED", f"FROM {base.image} has no fixed tag",
+                                   hint=_UNPINNED_HINT, file=df, line=base.line, challenge=ch.label)
+            copied = dockerfile.copied_sources(instrs, ctx)
+            files = [f for c in copied for f in _walk_files(c.source)]
+            for f in files:
+                if _is_script(f):
+                    scripts[f] = None
+            run = dockerfile.run_text(instrs)
+            for prog, line in dockerfile.entry_programs(instrs):
+                base = prog.rsplit("/", 1)[-1]
+                match = next((f for f in files if f.name == base), None)
+                if match is None or os.access(match, os.X_OK) or _git_executable(match):
+                    continue
+                if re.search(rf"chmod\b[^\n;&|]*({re.escape(base)}|\+x\s+\S*/\s*$|-R)", run):
+                    continue
+                self.r.error("E-SCRIPT-NOT-EXECUTABLE", f"{df.name} starts {prog}, but {match.relative_to(ch.dir) if _inside(match, ch.dir) else match.name} is not executable",
+                             hint=f"The container would fail with 'permission denied'. Run `git update-index --chmod=+x "
+                                  f"{match.relative_to(ch.dir) if _inside(match, ch.dir) else match.name}` and commit, or add "
+                                  f"`RUN chmod +x {prog}` to the Dockerfile.", file=df, line=line, challenge=ch.label)
+        if solver is not None and _is_script(solver):
+            scripts[solver] = None
+        for f in scripts:
+            line = _crlf_line(f)
+            if line:
+                self.r.error("E-SCRIPT-CRLF", f"{f.relative_to(ch.dir) if _inside(f, ch.dir) else f.name} has Windows (CRLF) line endings",
+                             hint="On Linux it fails with errors like 'bad interpreter: /bin/bash^M' or \"$'\\r': command not found\". "
+                                  "Convert it to LF (e.g. `dos2unix`, or your editor's line-ending setting) and consider "
+                                  "a .gitattributes rule such as `*.sh text eol=lf`.",
+                             file=f, line=line, challenge=ch.label)
+
     def _repo_rules(self, ch: Challenge, d: dict) -> None:
         for pattern in self.cfg.required_files:
             alternatives = [a.strip() for a in pattern.split("|")]
@@ -621,6 +917,108 @@ class Validator:
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
+
+_FLAG_VAR = re.compile(r"(CTF_)?FLAG(_?\d+)?", re.IGNORECASE)
+_FLAG_FILE_NAMES = {"flag", "flag.txt"}
+_DANGEROUS_CAPS = {"ALL", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO", "SYS_PTRACE", "SYS_BOOT", "SYS_TIME",
+                   "NET_ADMIN", "DAC_READ_SEARCH", "MAC_ADMIN", "MAC_OVERRIDE", "BPF", "PERFMON"}
+_DANGEROUS_HINT = ("Every team's instances share the event's Docker host: this lets a player who gets code execution in the "
+                   "container take over or spy on the host and the other teams. Remove it. If the challenge truly needs it "
+                   "(e.g. a jail built on nsjail), a maintainer can accept it for this challenge with "
+                   "`overrides: {<challenge dir>: {allow: [E-COMPOSE-DANGEROUS]}}` in .challenge-ci.yml.")
+_UNPINNED_HINT = ("Without a fixed tag the image can change between this check and the event (the deploy tooling rebuilds "
+                  "everything on the event host). Pin a version, e.g. python:3.12-slim instead of python or python:latest.")
+
+
+def _dangerous_settings(svc: dict) -> list[tuple[str, str]]:
+    out = []
+    if svc.get("privileged") is True:
+        out.append(("runs privileged (privileged: true)", "privileged"))
+    for key in ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup"):
+        if str(svc.get(key, "")).lower() == "host":
+            out.append((f"shares the host's namespace ({key}: host)", key))
+    if svc.get("devices"):
+        out.append(("gets host devices (devices:)", "devices"))
+    caps = [str(c).upper().removeprefix("CAP_") for c in svc.get("cap_add") or []]
+    bad = [c for c in caps if c in _DANGEROUS_CAPS]
+    if bad:
+        out.append((f"adds dangerous capabilities: {', '.join(bad)}", "cap_add"))
+    for opt in svc.get("security_opt") or []:
+        o = str(opt).lower().replace(":", "=")
+        if o in ("seccomp=unconfined", "apparmor=unconfined", "label=disable", "systempaths=unconfined"):
+            out.append((f"disables a kernel protection (security_opt: {opt})", "security_opt"))
+    for vol in svc.get("volumes") or []:
+        src = vol.get("source") if isinstance(vol, dict) else str(vol).split(":")[0]
+        if isinstance(src, str) and src.rstrip("/").endswith("docker.sock"):
+            out.append(("mounts the Docker socket (full control of the host)", "volumes"))
+    return out
+
+
+def _compose_env(svc: Any) -> dict[str, str]:
+    env = svc.get("environment") if isinstance(svc, dict) else None
+    if isinstance(env, dict):
+        return {str(k): ("" if v is None else str(v)) for k, v in env.items()}
+    if isinstance(env, list):
+        return {str(e).split("=", 1)[0]: str(e).split("=", 1)[1] for e in env if "=" in str(e)}
+    return {}
+
+
+def _static_flags(d: dict) -> list[str]:
+    out = []
+    for f in d.get("flags") or []:
+        if isinstance(f, str):
+            out.append(f.strip())
+        elif isinstance(f, dict) and f.get("type", "static") == "static" and isinstance(f.get("content"), str):
+            out.append(f["content"].strip())
+    return [f for f in out if f]
+
+
+def _walk_files(p: Path, limit: int = 2000) -> list[Path]:
+    if p.is_file():
+        return [p]
+    out = []
+    for f in p.rglob("*"):
+        if ".git" in f.parts or "node_modules" in f.parts:
+            continue
+        if f.is_file():
+            out.append(f)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _flag_files(p: Path) -> list[Path]:
+    return [f for f in _walk_files(p) if f.name.lower() in _FLAG_FILE_NAMES]
+
+
+def _is_script(f: Path) -> bool:
+    if f.suffix in (".sh", ".bash"):
+        return True
+    try:
+        with open(f, "rb") as fh:
+            return fh.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def _crlf_line(f: Path) -> int | None:
+    try:
+        data = f.read_bytes()[:1_000_000]
+    except OSError:
+        return None
+    idx = data.find(b"\r\n")
+    return data.count(b"\n", 0, idx) + 1 if idx >= 0 else None
+
+
+def _git_executable(f: Path) -> bool:
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(f.parent), "ls-files", "-s", "--", f.name],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.startswith("100755")
+
 
 _IMAGE_HINT = ("Image names are lower case: letters, digits and '.', '_', '-' between them, parts separated by '/', "
                "then an optional :tag (e.g. my-challenge, my-challenge:v2, ghcr.io/org/my-challenge:latest). "

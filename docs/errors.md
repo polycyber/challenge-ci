@@ -133,6 +133,48 @@ A requirement is a numeric CTFd ID, which differs between CTFd instances. Use th
 Top-level `image` / `protocol` / `host` are ctfcli's own deployment settings; Galvanize ignores them. Use
 `deploy_parameters`.
 
+### E-PLACEHOLDER
+A text field (name, author, category, description, flags, tags, hints...) still contains text from the example
+challenge, such as `Nom du défi`, `Auteur·e` or `POLYCYBER{ch4nge-m3}`. The markers are `placeholders` in
+`.challenge-ci.yml` (default: the PolyPwn templates plus `FIXME`, `lorem ipsum`, `changeme`).
+
+### E-CTFD-LIMIT
+A value is longer than CTFd can store: name, category, type, tags and hint titles are limited to 80 characters,
+topics to 255. CTFd would refuse the challenge at import.
+
+<a id="e-tag-required"></a><a id="e-tag-malformed"></a>
+### E-TAG-REQUIRED / E-TAG-MALFORMED
+A tag the repository requires is missing, or a tag that looks like it (same prefix) does not have the expected
+form. By default every challenge needs a CFSS score tag such as `CFSS:0.3/TS:I/E:M/HSFC:N=4-7`
+(`required_tags` in `.challenge-ci.yml`).
+
+### W-RELATIVE-LINK
+The description or a hint links to a relative path (`![map](img/map.png)`). CTFd shows the text on its own
+pages, so the link breaks. Use an absolute URL, a file uploaded through `files:`, or a ctfcli `{media/...}`
+placeholder.
+
+### W-HINT-COST
+A hint costs more points than the challenge is worth, so buying it is never useful.
+
+### E-FLAG-DUPLICATE
+Another challenge has the same static flag. Solving one would solve both; usually a copy-paste.
+
+### E-FLAG-MISMATCH
+What is deployed sets a flag that is not in `challenge.yml`. The places checked are the ones that end up in the
+running instance: `deploy_parameters.env` (tcp/http), the deployed compose services' `environment:`
+(custom_compose), `ENV`/`ARG` in the Dockerfiles that are built (unless the deployment overrides that
+variable). Handout files are not checked, so a fake flag given to players for local testing is fine.
+
+### W-FLAG-FILE-MISMATCH
+A file named `flag`/`flag.txt` that a Dockerfile copies into the image holds a flag-shaped value that is not in
+`challenge.yml`. Only a warning: it may be a decoy on purpose. Files whose content does not look like a flag
+(e.g. "Good try!") are ignored. The real flag is never printed; the message
+says how the two differ.
+
+### W-SOLUTION-FLAG
+The writeup (`solution/README.md`, `solution.md`...) gives a flag, and it is not one of the flags in
+`challenge.yml`. Writeups are published after the event.
+
 ### E-REQUIRED-FILE
 A file the repository requires in every challenge (`required_files`) is missing, e.g. `README.md` or
 `solution/README.md`.
@@ -230,6 +272,36 @@ with `type: http`.
 An external network must already exist on the event's Docker host. Galvanize connects exposed services
 to Traefik by itself.
 
+### E-COMPOSE-DANGEROUS
+A compose service gets powers over the event's Docker host, which every team's instances share: `privileged:
+true`, a host namespace (`network_mode`, `pid`, `ipc`, `uts`, `userns_mode`, `cgroup: host`), `devices:`,
+dangerous capabilities (`SYS_ADMIN`, `SYS_PTRACE`, `NET_ADMIN`, `SYS_MODULE`, `ALL`...), a disabled kernel
+protection (`security_opt: seccomp=unconfined`, `apparmor=unconfined`...), or the Docker socket. A player with
+code execution could take over the host. When a challenge truly needs it (e.g. a jail built on nsjail), a
+maintainer accepts it explicitly with `overrides: {<dir>: {allow: [E-COMPOSE-DANGEROUS]}}`.
+
+### W-COMPOSE-CAP-ADD
+Other added capabilities. Fine when needed, but each one widens what an attacker can do.
+
+### W-COMPOSE-FIXED-NAME
+A volume or network has a fixed `name:`, so every team's copy of the project shares it (state leaking between
+teams, or one instance blocking the others). Remove `name:`.
+
+### W-BASE-UNPINNED
+A Dockerfile `FROM` (checked statically), or an image a compose service actually pulls (checked during the
+runtime stage), has no tag or uses `:latest`. The deploy tooling
+rebuilds everything on the event host before the event, so the image could differ from the one tested. Pin a
+version (`python:3.12-slim`).
+
+### E-SCRIPT-CRLF
+A shell script copied into the image (or a `.sh` solver) has Windows line endings. On Linux it fails with
+`bad interpreter: /bin/bash^M` or `$'\r': command not found`. Convert it to LF; a `.gitattributes` line
+`*.sh text eol=lf` prevents it from coming back.
+
+### E-SCRIPT-NOT-EXECUTABLE
+The exec-form `ENTRYPOINT`/`CMD` starts a script that is not executable and the Dockerfile never `chmod`s it:
+the container would fail with "permission denied". `git update-index --chmod=+x <file>`, or `RUN chmod +x`.
+
 ## Build
 
 ### E-BUILD-FAILED
@@ -277,6 +349,22 @@ A container's own healthcheck fails. Its last output is included.
 ### E-STARTUP-TIMEOUT
 Containers were not running (or healthy) after `timeouts.startup` seconds.
 
+### E-ISOLATION
+A second instance of the challenge, started next to the first as for a second team, fails (or breaks the first
+one). Galvanize runs one copy of the project per team on the same host; look for state shared between copies:
+volumes or networks with a fixed `name:` or `external: true`, host paths, locks. Set `unique: true` if a single
+shared instance is intended. Not run for `unique: true` challenges; skippable with `skip: [isolation]`.
+
+### E-RESTART
+After `docker compose restart`, the challenge does not come back (crash loop, port closed). Docker restarts
+crashed containers and everything after a host reboot, so startup must be repeatable: do not delete files the
+service needs on its first run. Skippable with `skip: [restart]`. The solver runs after this restart.
+
+### W-BUDGET
+The instance's idle footprint (RAM, CPU, image size) or its time to become ready is over a limit set in
+`budgets` (`.challenge-ci.yml`). The run always reports the footprint, and projects it for `expected_teams`
+teams when set.
+
 ### W-NO-ENDPOINT
 Nothing is declared for players to connect to, so ports could not be checked and the solver gets no target.
 
@@ -322,8 +410,9 @@ The solver exited with a non-zero code. The hint covers the usual causes: a miss
 
 ### E-SOLVER-WRONG-FLAG
 The solver succeeded but stdout contains none of the flags in `challenge.yml`. The message says whether it
-printed nothing, nothing flag-like, or a flag that differs from the nearest expected one (by case, length,
-or which positions), without revealing the flag. Usually the flag in `challenge.yml` and the one in the
+printed nothing, nothing flag-like, only the value that goes between the braces (when players must submit
+`polycyber{<value found>}`, the solver must print it wrapped the same way), or a flag that differs from the
+nearest expected one (by prefix, case, length, or which positions), without revealing the flag. Usually the flag in `challenge.yml` and the one in the
 deployed challenge (Dockerfile `ENV`, compose `environment`, `flag.txt`) disagree.
 
 ### E-SOLVER-TIMEOUT

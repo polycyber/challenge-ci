@@ -8,4 +8,4 @@ playbook_name: http
 deploy_parameters:
   image: fixture-build-fail
 flags:
-  - ctf{x}
+  - ctf{build_fail}

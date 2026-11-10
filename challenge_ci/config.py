@@ -40,6 +40,28 @@ DEFAULT_CATEGORIES = [
 ]
 
 
+# Text left over from the example challenges of the PolyPwn repositories,
+# plus generic markers. Found (case-insensitive) in any text field of
+# challenge.yml, they mean the template was not filled in.
+DEFAULT_PLACEHOLDERS = [
+    "Nom du défi", "Auteur·e", "ch4nge-m3", "si nécessaire",
+    "Cryptographie/Misc/OSINT", "crypto/misc/osint", "facile/moyen/dur",
+    "Êtes-vous tannés de vous rendre", "Are you tired of making your way to a ride",
+    "FIXME", "lorem ipsum", "changeme",
+]
+
+# Tags every challenge must have: the CFSS difficulty estimate CONTRIBUTING
+# asks for, written like CFSS:0.3/TS:I/E:M/HSFC:N=4-7.
+DEFAULT_REQUIRED_TAGS = [
+    {
+        "name": "CFSS score",
+        "pattern": r"^CFSS:\d+(\.\d+)?/TS:[A-Z]/E:[A-Z]/HSFC:[YN]=\d+-\d+$",
+        "example": "CFSS:0.3/TS:I/E:M/HSFC:N=4-7",
+        "prefix": "CFSS",
+    },
+]
+
+
 @dataclass
 class Timeouts:
     build: int = 1200     # seconds for all image builds of one challenge
@@ -79,6 +101,17 @@ class Config:
     solve_attempts: int = 1
     mask_flags: bool = True
     solver_image: str | None = None
+    placeholders: list[str] | None = field(default_factory=lambda: list(DEFAULT_PLACEHOLDERS))
+    # Each entry: name, pattern (regex a tag must fully match), optional
+    # example and prefix (a tag starting with the prefix but not matching is
+    # reported as malformed).
+    required_tags: list[dict[str, str]] | None = field(default_factory=lambda: [dict(t) for t in DEFAULT_REQUIRED_TAGS])
+    # Teams playing the event: the runtime stage projects each instanced
+    # challenge's footprint for this many instances.
+    expected_teams: int | None = None
+    # Per-instance limits that raise a warning: memory ("256m"), cpu (cores,
+    # e.g. 0.5), image_size ("1g", all images of the challenge), startup (seconds).
+    budgets: dict[str, Any] = field(default_factory=dict)
     # Per-challenge overrides, keyed by the challenge path relative to the
     # repository root (globs ok): {"web/catlab1": {"timeouts": {"startup": 180}, "skip": ["solve"]}}
     overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -119,7 +152,7 @@ class ConfigError(Exception):
 
 
 _LIST_KEYS = {"ignore", "categories", "extra_categories", "allowed_types", "playbooks", "external_requirements",
-              "required_files", "solution_dirs"}
+              "required_files", "solution_dirs", "placeholders"}
 
 
 def load(repo_root: Path, explicit: str | None = None) -> Config:
@@ -173,6 +206,12 @@ def _parse(path: Path) -> Config:
                 raise ConfigError(f"flag_format is not a valid regex: {exc}", path, line) from exc
         elif key == "overrides":
             _check_overrides(value, path, loaded)
+        elif key == "required_tags" and value is not None:
+            _check_required_tags(value, path, loaded)
+        elif key == "expected_teams" and value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
+            raise ConfigError("expected_teams must be a whole number ≥ 1", path, line)
+        elif key == "budgets":
+            _check_budgets(value, path, loaded)
         setattr(cfg, key, value)
     if cfg.extra_categories:
         if cfg.categories is None:
@@ -182,8 +221,10 @@ def _parse(path: Path) -> Config:
     return cfg
 
 
-_OVERRIDE_KEYS = {"timeouts", "skip", "solve_attempts"}
-_STAGES = {"build", "deploy", "solve"}
+_OVERRIDE_KEYS = {"timeouts", "skip", "solve_attempts", "allow"}
+# build/deploy/solve are the stages; isolation (a second instance next to the
+# first) and restart are optional parts of deploy that can be skipped alone.
+_STAGES = {"build", "deploy", "isolation", "restart", "solve"}
 
 
 def _check_overrides(value: Any, path: Path, loaded) -> None:
@@ -199,11 +240,54 @@ def _check_overrides(value: Any, path: Path, loaded) -> None:
                               f"(per-challenge settings: {', '.join(sorted(_OVERRIDE_KEYS))})", path, line)
         skip = settings.get("skip") or []
         if not isinstance(skip, list) or set(skip) - _STAGES:
-            raise ConfigError(f"overrides.{pattern}.skip must be a list of build, deploy, solve", path, line)
+            raise ConfigError(f"overrides.{pattern}.skip must be a list of {', '.join(sorted(_STAGES))}", path, line)
         for k, v in (settings.get("timeouts") or {}).items():
             if k not in ("build", "startup", "solve") or not isinstance(v, int) or v <= 0:
                 raise ConfigError(f"overrides.{pattern}.timeouts.{k}: expected build/startup/solve with a positive integer",
                                   path, line)
+        allow = settings.get("allow") or []
+        if not isinstance(allow, list) or not all(isinstance(c, str) and c.startswith("E-") for c in allow):
+            raise ConfigError(f"overrides.{pattern}.allow must be a list of error codes (E-...)", path, line)
         sa = settings.get("solve_attempts")
         if sa is not None and (not isinstance(sa, int) or sa < 1):
             raise ConfigError(f"overrides.{pattern}.solve_attempts must be a whole number ≥ 1", path, line)
+
+
+def _check_required_tags(value: Any, path: Path, loaded) -> None:
+    import re
+    line = loaded.line("required_tags")
+    if not isinstance(value, list):
+        raise ConfigError("required_tags must be a list of {name, pattern, example?, prefix?}", path, line)
+    for i, t in enumerate(value):
+        if not isinstance(t, dict) or not isinstance(t.get("name"), str) or not isinstance(t.get("pattern"), str):
+            raise ConfigError(f"required_tags[{i}] needs a name and a pattern", path, loaded.line("required_tags", i))
+        unknown = set(t) - {"name", "pattern", "example", "prefix"}
+        if unknown:
+            raise ConfigError(f"required_tags[{i}]: unknown key(s) {', '.join(sorted(unknown))}", path, loaded.line("required_tags", i))
+        try:
+            re.compile(t["pattern"])
+        except re.error as exc:
+            raise ConfigError(f"required_tags[{i}].pattern is not a valid regex: {exc}", path, loaded.line("required_tags", i)) from exc
+
+
+def parse_size(text: Any) -> int | None:
+    """Docker-style size ("512m", "1.5g", 1024) in bytes, or None."""
+    import re
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([bkmgt]?)i?b?\s*", str(text).lower())
+    if not m:
+        return None
+    return int(float(m.group(1)) * 1024 ** "bkmgt".index(m.group(2) or "b"))
+
+
+def _check_budgets(value: Any, path: Path, loaded) -> None:
+    line = loaded.line("budgets")
+    if not isinstance(value, dict):
+        raise ConfigError("budgets must be a mapping: memory, cpu, image_size, startup", path, line)
+    for k, v in value.items():
+        ok = {"memory": lambda x: parse_size(x) is not None, "image_size": lambda x: parse_size(x) is not None,
+              "cpu": lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0,
+              "startup": lambda x: isinstance(x, int) and not isinstance(x, bool) and x > 0}.get(k)
+        if ok is None:
+            raise ConfigError(f"budgets.{k}: unknown budget (memory, cpu, image_size, startup)", path, loaded.line("budgets", k))
+        if not ok(v):
+            raise ConfigError(f"budgets.{k}: invalid value {v!r}", path, loaded.line("budgets", k))

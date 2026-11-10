@@ -8,4 +8,4 @@ playbook_name: http
 deploy_parameters:
   image: web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 flags:
-  - ctf{x}
+  - ctf{digest_build}

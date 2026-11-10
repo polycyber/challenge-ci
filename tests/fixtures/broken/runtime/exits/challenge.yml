@@ -10,4 +10,4 @@ deploy_parameters:
   published_ports:
     - 1337
 flags:
-  - ctf{x}
+  - ctf{exits}

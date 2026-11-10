@@ -37,7 +37,7 @@ def test_good_repo_validates(tmp_path):
 def test_static_broken(tmp_path, path):
     code, diags = run_cli(tmp_path, "validate", "--repo", str(BROKEN), str(BROKEN / path))
     codes = {d["code"] for d in diags}
-    assert code == 1
+    assert code == (1 if any(c.startswith("E-") for c in EXPECTED[path]) else 0)
     _check_expected(path, codes)
     assert all(d["hint"] for d in diags if d["level"] == "error"), "every error needs a hint"
 

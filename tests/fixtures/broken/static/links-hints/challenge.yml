@@ -1,0 +1,12 @@
+name: Links and hints
+author: ci
+category: misc
+description: |-
+  Look at ![the map](img/map.png), or at <img src="https://example.com/ok.png">.
+value: 100
+type: standard
+flags:
+  - ctf{links}
+hints:
+  - content: Costs more than the challenge.
+    cost: 500

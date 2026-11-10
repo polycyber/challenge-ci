@@ -85,6 +85,10 @@ URL = os.environ.get("CHALLENGE_URL", "http://localhost:8000")
 * Print the flag on **standard output**. It can appear anywhere in the output
   (`print(flag)` or `print(f"flag: {flag}")`). Only stdout is searched;
   stderr is shown in the logs but never searched.
+* Print the **complete flag, exactly as players submit it**. When the challenge
+  asks players to find a value and wrap it (`polycyber{<value found>}`), the
+  solver wraps it too: `print(f"polycyber{{{value}}}")`, not `print(value)`.
+  A solver that prints only the value fails, and CI says so explicitly.
 * Exit with code **0** on success. Any other exit code fails the check, even
   if a flag was printed.
 * The check passes when the exit code is 0 **and** stdout contains one of the

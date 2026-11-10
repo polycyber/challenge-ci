@@ -3,3 +3,5 @@ categories: [crypto, misc, pwn, web]
 timeouts:
   startup: 25
   solve: 30
+# the CFSS tag requirement has dedicated tests
+required_tags: null

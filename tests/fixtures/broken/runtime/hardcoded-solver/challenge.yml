@@ -8,4 +8,4 @@ playbook_name: http
 deploy_parameters:
   image: fixture-hardcoded
 flags:
-  - ctf{x}
+  - ctf{hardcoded_solver}

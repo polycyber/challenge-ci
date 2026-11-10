@@ -209,3 +209,82 @@ def test_documented_settings_exist():
     documented = set(re.findall(r"^\| `([a-z_]+)` \|", table, re.M))
     real = {f.name for f in fields(Config)} - {"path"}
     assert documented == real, f"undocumented: {real - documented}, unknown: {documented - real}"
+
+
+def _validate(tmp_path, yml, config=None, files=None):
+    from challenge_ci import config as config_mod
+    from challenge_ci.discovery import load_challenge
+    from challenge_ci.report import Reporter
+    from challenge_ci.validate import Validator
+
+    if config is not None:
+        (tmp_path / ".challenge-ci.yml").write_text(config)
+    d = tmp_path / "chall"
+    d.mkdir(exist_ok=True)
+    (d / "challenge.yml").write_text(yml)
+    for name, content in (files or {}).items():
+        (d / name).parent.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(content)
+    cfg = config_mod.load(tmp_path)
+    r = Reporter(root=tmp_path)
+    r.allowed = lambda label: set(cfg.override_for(label).get("allow") or [])
+    Validator(tmp_path, cfg, r).check(load_challenge(d / "challenge.yml", tmp_path))
+    return r.diagnostics
+
+
+BASE = "name: x\nauthor: x\ncategory: Misc\ndescription: x\nvalue: 100\ntype: standard\nflags:\n  - f{x}\n"
+
+
+@pytest.mark.parametrize("tags,code", [
+    (None, "E-TAG-REQUIRED"),
+    (["A:me"], "E-TAG-REQUIRED"),
+    (["CFSS:0.3/TS:I/E:M"], "E-TAG-MALFORMED"),
+    (["cfss 0.3"], "E-TAG-MALFORMED"),
+    (["CFSS:0.3/TS:I/E:M/HSFC:N=4-7"], None),
+    (["A:me", "CFSS:2.5/TS:B/E:E/HSFC:Y=0-0"], None),
+])
+def test_cfss_tag_required_by_default(tmp_path, tags, code):
+    yml = BASE + ("tags:\n" + "".join(f"  - \"{t}\"\n" for t in tags) if tags else "")
+    codes = {d.code for d in _validate(tmp_path, yml)} & {"E-TAG-REQUIRED", "E-TAG-MALFORMED"}
+    assert codes == ({code} if code else set())
+
+
+def test_allow_turns_an_error_into_a_warning(tmp_path):
+    cfg = "required_tags: null\noverrides:\n  chall:\n    allow: [E-PLACEHOLDER]\n"
+    diags = _validate(tmp_path, BASE.replace("name: x", "name: Nom du défi"), cfg)
+    (d,) = [d for d in diags if d.code == "E-PLACEHOLDER"]
+    assert d.level == "warning" and "accepted" in d.message
+
+
+def test_fake_flag_in_handout_is_not_a_mismatch(tmp_path):
+    yml = ("name: x\nauthor: x\ncategory: Web\ndescription: x\nvalue: 1\ntype: zync\nplaybook_name: http\n"
+           "deploy_parameters:\n  image: x\nflags:\n  - f{real}\n")
+    files = {"Dockerfile": "FROM python:3.12\nCOPY app/ /app/\n", "app/flag.txt": "f{real}\n",
+             "public/flag.txt": "f{fake_for_local_testing}\n"}
+    assert not [d for d in _validate(tmp_path, yml, "required_tags: null\n", files) if d.code == "E-FLAG-MISMATCH"]
+
+
+def test_env_overrides_dockerfile_flag(tmp_path):
+    yml = ("name: x\nauthor: x\ncategory: Web\ndescription: x\nvalue: 1\ntype: zync\nplaybook_name: http\n"
+           "deploy_parameters:\n  image: x\n  env:\n    FLAG: f{real}\nflags:\n  - f{real}\n")
+    files = {"Dockerfile": "FROM python:3.12\nENV FLAG=f{placeholder_overridden_at_deploy}\n"}
+    assert not [d for d in _validate(tmp_path, yml, "required_tags: null\n", files) if d.code == "E-FLAG-MISMATCH"]
+
+
+def test_footprint_size_parsing():
+    from challenge_ci.runtime import human_size, parse_docker_size
+    assert parse_docker_size("12.5MiB") == int(12.5 * 1024 ** 2)
+    assert parse_docker_size("1.2GB") == int(1.2 * 1000 ** 3)
+    assert parse_docker_size("0B") == 0
+    assert human_size(3 * 1024 ** 3) == "3.0 GiB"
+
+
+@pytest.mark.parametrize("out", ["s3cr3t_v4lue", "the answer is s3cr3t_v4lue\n"])
+def test_bare_value_is_named(out):
+    m = FlagMatcher.from_challenge({"flags": ["polycyber{s3cr3t_v4lue}"]})
+    v = m.check(out)
+    assert not v.ok and "between the flag's braces" in v.message and 'polycyber{{{value}}}' in v.hint
+
+
+def test_wrapped_value_passes():
+    assert FlagMatcher.from_challenge({"flags": ["polycyber{s3cr3t_v4lue}"]}).check("polycyber{s3cr3t_v4lue}").ok

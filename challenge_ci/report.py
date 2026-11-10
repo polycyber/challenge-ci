@@ -49,6 +49,8 @@ class Reporter:
     color: bool = False
     diagnostics: list[Diagnostic] = field(default_factory=list)
     _summary: list[str] = field(default_factory=list)
+    # challenge label -> error codes accepted for it (overrides.<path>.allow)
+    allowed: object = None
 
     @classmethod
     def auto(cls, root: Path) -> "Reporter":
@@ -58,6 +60,9 @@ class Reporter:
 
     # ── collecting ────────────────────────────────────────────────────────
     def add(self, diag: Diagnostic) -> Diagnostic:
+        if diag.level == ERROR and diag.challenge and callable(self.allowed) and diag.code in self.allowed(diag.challenge):
+            diag.level = WARNING
+            diag.message += " (accepted for this challenge: overrides.allow in .challenge-ci.yml)"
         self.diagnostics.append(diag)
         self._emit(diag)
         return diag

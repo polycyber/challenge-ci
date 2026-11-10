@@ -9,4 +9,4 @@ deploy_parameters:
   image: fixture-loopback
   published_ports: [1337]
 flags:
-  - ctf{x}
+  - ctf{loopback}

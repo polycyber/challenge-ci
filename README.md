@@ -6,12 +6,19 @@ touches, it:
 1. **validates `challenge.yml`** against the [ctfcli spec](https://github.com/CTFd/ctfcli/blob/master/ctfcli/spec/challenge-example.yml)
    and the [Galvanize](https://github.com/28Pollux28/galvanize) fields
    (`type: zync`, `playbook_name`, `deploy_parameters`), plus repository-wide
-   rules: unique names, existing requirements, flag format, categories;
+   rules: unique names and flags, existing requirements, flag format,
+   categories, the CFSS tag, leftover template text, CTFd's size limits, the
+   flags the deployment actually sets, dangerous container settings,
+   unpinned base images and broken entrypoint scripts;
 2. **builds the Docker image(s)** of instanced challenges the way the deploy
    tooling does;
 3. **deploys them** the way Galvanize's `tcp` / `http` / `custom_compose`
    playbooks would, and **checks the ports**: every declared port must be
-   open on all interfaces and reachable, HTTP endpoints must speak HTTP;
+   open on all interfaces and reachable, HTTP endpoints must speak HTTP.
+   It then starts **a second instance next to the first** (as for a second
+   team), **restarts** the containers, and reports each instance's **idle
+   footprint** (RAM, CPU, image size, time to be ready), projected for the
+   event's team count;
 4. **runs the solver**, if the challenge has one, against that deployment
    and checks it prints a flag from `challenge.yml`
    ([solver spec](docs/solver-spec.md)).

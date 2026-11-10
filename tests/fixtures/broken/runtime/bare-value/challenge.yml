@@ -1,0 +1,8 @@
+name: Bare value
+author: ci
+category: misc
+description: Find the code; the flag is ctf{<code>}.
+value: 1
+type: standard
+flags:
+  - ctf{0p3n_s3s4m3}

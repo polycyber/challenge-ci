@@ -1,0 +1,7 @@
+services:
+  jail:
+    image: fixture-dangerous:1
+    privileged: true
+    cap_add: [SYS_ADMIN, NET_BIND_SERVICE]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
