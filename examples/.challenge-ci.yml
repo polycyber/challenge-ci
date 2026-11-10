@@ -12,8 +12,11 @@ ignore:
 # Every static flag must match this (case-insensitive).
 flag_format: '^polycyber\{.+\}$'
 
-# The event's categories, so "crypto" vs "Cryptography" is caught.
-categories: [crypto, forensics, misc, network, osint, pwn, reverse, steg, web]
+# Accepted categories, exact spelling and case, so "Steg" / "stegano" /
+# "Steganography" cannot split one category in three. Leave this out to use
+# challenge-ci's default list (shown here), replace it for an event with other
+# categories, or set `categories: null` to turn the check off.
+categories: [AI, Cryptography, Forensic, Misc, Network, OSINT, Programming, Pwn, Radiofrequency, Reverse, Stegano, Video Games, Web]
 
 # Challenges that only exist in CTFd (created by hand) but appear in requirements.
 external_requirements: [Rules]

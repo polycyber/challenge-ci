@@ -11,7 +11,7 @@ challenges. Unknown keys are rejected (`E-CONFIG`).
 | `ignore` | `.git`, `.github`, any `example` directory | Extra glob patterns (relative to the repository root) that are not challenges |
 | `flag_format` | none | Regex every static flag must match, case-insensitive (`'^polycyber\{.+\}$'`) |
 | `flag_format_level` | `error` | `error` or `warning` |
-| `categories` | any | Allowed `category` values |
+| `categories` | AI, Cryptography, Forensic, Misc, Network, OSINT, Programming, Pwn, Radiofrequency, Reverse, Stegano, Video Games, Web | Accepted `category` values, exact spelling and case. `null` turns the check off |
 | `allowed_types` | `standard`, `dynamic`, `zync` | Allowed `type` values |
 | `playbooks` | `tcp`, `http`, `custom_compose` | Allowed `playbook_name` values (CI can only deploy these three) |
 | `external_requirements` | none | Challenge names that may appear in `requirements` without being in the repository (e.g. a "Rules" challenge made by hand in CTFd) |

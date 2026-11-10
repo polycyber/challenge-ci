@@ -129,3 +129,40 @@ def test_image_reference_invalid(ref, why):
     from challenge_ci import dockerref
     problem = dockerref.problem(ref)
     assert problem and why in problem, problem
+
+
+def _validate_category(tmp_path, category, config=None):
+    from challenge_ci import config as config_mod
+    from challenge_ci.discovery import load_challenge
+    from challenge_ci.report import Reporter
+    from challenge_ci.validate import Validator
+
+    if config is not None:
+        (tmp_path / ".challenge-ci.yml").write_text(config)
+    d = tmp_path / "chall"
+    d.mkdir()
+    (d / "challenge.yml").write_text(f"name: x\nauthor: x\ncategory: {category}\ndescription: x\nvalue: 1\n"
+                                     "type: standard\nflags:\n  - f{{x}}\n")
+    r = Reporter(root=tmp_path)
+    Validator(tmp_path, config_mod.load(tmp_path), r).check(load_challenge(d / "challenge.yml", tmp_path))
+    return [x for x in r.diagnostics if x.code == "E-CATEGORY"]
+
+
+@pytest.mark.parametrize("category", ["Stegano", "Video Games", "OSINT", "Pwn", "AI"])
+def test_default_categories_accept(tmp_path, category):
+    assert _validate_category(tmp_path, category) == []
+
+
+@pytest.mark.parametrize("category", ["steg", "Steg", "Steganography", "Stéganographie", "pwn", "crypto", "Forensics", "Propolys"])
+def test_default_categories_reject_with_full_list(tmp_path, category):
+    from challenge_ci.config import DEFAULT_CATEGORIES
+    (diag,) = _validate_category(tmp_path, category)
+    assert all(c in diag.hint for c in DEFAULT_CATEGORIES)
+
+
+def test_categories_overridable(tmp_path):
+    assert _validate_category(tmp_path, "steg", "categories: [steg, web]\n") == []
+
+
+def test_categories_check_can_be_disabled(tmp_path):
+    assert _validate_category(tmp_path, "Anything", "categories: null\n") == []

@@ -177,7 +177,7 @@ class Validator:
         if self.cfg.categories and isinstance(cat, str) and cat not in self.cfg.categories:
             self._err(ch, "E-CATEGORY", f"category '{cat}' is not an accepted category",
                       "category", hint="Use exactly one of: " + ", ".join(self.cfg.categories) +
-                                       " (same spelling and case; the list is `categories` in .challenge-ci.yml).")
+                                       " (same spelling and case; a repository can set its own list with `categories` in .challenge-ci.yml).")
 
     def _scoring(self, ch: Challenge, d: dict) -> None:
         t = d.get("type")
