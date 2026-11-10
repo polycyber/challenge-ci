@@ -26,6 +26,13 @@ on:
         description: Repository holding challenge-ci (for forks of the pipeline itself).
         type: string
         default: polycyber/challenge-ci
+      tool-path:
+        description: >-
+          Install challenge-ci from this directory of the caller's checkout instead
+          of checking out ci-repository@ci-ref (challenge-ci's own self-test, local
+          runs with act).
+        type: string
+        default: ""
       challenges:
         description: >-
           Comma-separated challenge directories or names to check, or "all".
@@ -78,6 +85,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out challenge-ci ${{ inputs.ci-ref }}
+        if: ${{ inputs.tool-path == '' }}
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.ci-repository }}
@@ -90,7 +98,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install challenge-ci
-        run: pip install --quiet --disable-pip-version-check ./.challenge-ci-tool
+        env:
+          TOOL_PATH: ${{ inputs.tool-path || '.challenge-ci-tool' }}
+        run: pip install --quiet --disable-pip-version-check "./$TOOL_PATH"
 
       - name: Select and validate challenges
         id: plan
@@ -120,6 +130,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out challenge-ci ${{ inputs.ci-ref }}
+        if: ${{ inputs.tool-path == '' }}
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.ci-repository }}
@@ -132,7 +143,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install challenge-ci
-        run: pip install --quiet --disable-pip-version-check ./.challenge-ci-tool
+        env:
+          TOOL_PATH: ${{ inputs.tool-path || '.challenge-ci-tool' }}
+        run: pip install --quiet --disable-pip-version-check "./$TOOL_PATH"
 
       - name: Build, deploy and solve
         env:

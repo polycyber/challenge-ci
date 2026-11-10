@@ -34,7 +34,6 @@ jobs:
     name: reusable workflow on the fixtures
     uses: ./.github/workflows/challenge-ci.yml
     with:
-      ci-repository: ${{ github.repository }}
-      ci-ref: ${{ github.sha }}
+      tool-path: .
       repo-path: tests/fixtures/repo
       challenges: all
