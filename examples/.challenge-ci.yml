@@ -1,5 +1,6 @@
-# Example .challenge-ci.yml for a PolyPwn challenge repository (every key is
-# optional; see docs/configuration.md for all of them).
+# Example .challenge-ci.yml for a PolyPwn challenge repository. Every key is
+# optional. docs/configuration.md lists all settings, says which ones extend
+# or replace their defaults, and has recipes for common customisations.
 
 # Where the challenges are (challenge.yml files are found at any depth).
 challenges_root: challenges
@@ -13,10 +14,12 @@ ignore:
 flag_format: '^polycyber\{.+\}$'
 
 # Accepted categories, exact spelling and case, so "Steg" / "stegano" /
-# "Steganography" cannot split one category in three. Leave this out to use
-# challenge-ci's default list (shown here), replace it for an event with other
-# categories, or set `categories: null` to turn the check off.
+# "Steganography" cannot split one category in three. Leave `categories` out
+# to use challenge-ci's default list (shown here); setting it REPLACES the
+# default. `extra_categories` ADDS to it. `categories: null` turns the check off.
+# Recipes: docs/configuration.md#recipes
 categories: [AI, Cryptography, Forensic, Misc, Network, OSINT, Programming, Pwn, Radiofrequency, Reverse, Stegano, Video Games, Web]
+# extra_categories: [Propolys]
 
 # Challenges that only exist in CTFd (created by hand) but appear in requirements.
 external_requirements: [Rules]

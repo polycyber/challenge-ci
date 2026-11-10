@@ -65,7 +65,8 @@ The repository can allow more types with `allowed_types`.
 ### E-CATEGORY
 `category` is not exactly one of the accepted categories: challenge-ci's default list (AI, Cryptography,
 Forensic, Misc, Network, OSINT, Programming, Pwn, Radiofrequency, Reverse, Stegano, Video Games, Web) or the
-repository's own `categories` in `.challenge-ci.yml`. The message lists the accepted ones; use one of them with the same spelling and case. This keeps `steg` / `Stegano` /
+repository's own `categories` in `.challenge-ci.yml`, plus its `extra_categories` (see the
+[recipes](configuration.md#recipes)). The message lists the accepted ones; use one of them with the same spelling and case. This keeps `steg` / `Stegano` /
 `Steganography` from splitting one category into several on the scoreboard.
 
 ### E-NAME-WHITESPACE

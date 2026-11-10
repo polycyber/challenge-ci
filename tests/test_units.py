@@ -166,3 +166,46 @@ def test_categories_overridable(tmp_path):
 
 def test_categories_check_can_be_disabled(tmp_path):
     assert _validate_category(tmp_path, "Anything", "categories: null\n") == []
+
+
+def test_extra_categories_extend_the_default(tmp_path):
+    assert _validate_category(tmp_path, "Propolys", "extra_categories: [Propolys]\n") == []
+    (tmp_path / "b").mkdir()
+    assert _validate_category(tmp_path / "b", "Stegano", "extra_categories: [Propolys]\n") == []
+
+
+def test_extra_categories_extend_a_custom_list(tmp_path):
+    cfg = "categories: [steg]\nextra_categories: [Propolys]\n"
+    assert _validate_category(tmp_path, "Propolys", cfg) == []
+    (tmp_path / "b").mkdir()
+    assert len(_validate_category(tmp_path / "b", "Stegano", cfg)) == 1   # default list replaced
+
+
+@pytest.mark.parametrize("text,needle", [
+    ("categories: null\nextra_categories: [X]\n", "no effect"),
+    ("overrides:\n  a/b:\n    timeout: {solve: 5}\n", "unknown setting"),
+    ("overrides:\n  a/b:\n    skip: [deploy, test]\n", "skip must be"),
+    ("overrides:\n  a/b:\n    timeouts: {solve: -1}\n", "positive integer"),
+    ("overrides:\n  a/b:\n    solve_attempts: 0\n", "solve_attempts"),
+    ("overrides:\n  a/b: skip\n", "mapping"),
+])
+def test_config_rejects_bad_customisation(tmp_path, text, needle):
+    from challenge_ci import config as config_mod
+    (tmp_path / ".challenge-ci.yml").write_text(text)
+    with pytest.raises(config_mod.ConfigError) as exc:
+        config_mod.load(tmp_path)
+    assert needle in str(exc.value) and exc.value.line
+
+
+def test_documented_settings_exist():
+    """Every key in the configuration table is a real setting, and every setting is documented."""
+    import re
+    from dataclasses import fields
+    from pathlib import Path
+    from challenge_ci.config import Config
+
+    doc = (Path(__file__).parent.parent / "docs" / "configuration.md").read_text()
+    table = doc.split("## Settings", 1)[1].split("###", 1)[0]
+    documented = set(re.findall(r"^\| `([a-z_]+)` \|", table, re.M))
+    real = {f.name for f in fields(Config)} - {"path"}
+    assert documented == real, f"undocumented: {real - documented}, unknown: {documented - real}"
