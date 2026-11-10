@@ -63,8 +63,9 @@ A field only accepts a fixed set of values (`logic`, `state`, `solution.state`).
 The repository can allow more types with `allowed_types`.
 
 ### E-CATEGORY
-`category` is not one of the event's categories (`categories` in `.challenge-ci.yml`). This catches
-`crypto` / `Cryptography` / `Cryptographie` splitting one category into three on the scoreboard.
+`category` is not exactly one of the event's categories (`categories` in `.challenge-ci.yml`). The message
+lists the accepted ones; use one of them with the same spelling and case. This keeps `steg` / `Stegano` /
+`Steganography` from splitting one category into several on the scoreboard.
 
 ### E-NAME-WHITESPACE
 The name has leading/trailing spaces. Requirements and CTFd lookups compare names exactly.
@@ -158,10 +159,16 @@ A `deploy_parameters` (or `resource_limits`) key Galvanize does not know. Usuall
 No `playbook_name` (and no compose file to default to `custom_compose`), or one that is not
 `tcp` / `http` / `custom_compose`.
 
-<a id="e-image-missing"></a><a id="e-image-name"></a>
-### E-IMAGE-MISSING / E-IMAGE-NAME
-The `tcp` and `http` playbooks need `deploy_parameters.image`, a valid lower-case Docker image name. It is
-the tag the challenge's Dockerfile is built with.
+### E-IMAGE-MISSING
+The `tcp` and `http` playbooks need `deploy_parameters.image`: the tag the challenge's Dockerfile is built with.
+
+### E-IMAGE-NAME
+`deploy_parameters.image`, or a compose service's `image:`, is not a valid Docker image reference, so the
+deploy tooling's `docker build -t` would refuse it. Checked with Docker's own grammar: a lower-case repository
+path (letters, digits, and `.` `_` `__` `-` between them, parts separated by `/`), an optional registry host
+(the only part that may have capitals, e.g. `Registry.example.com:5000/`), an optional `:tag` (up to 128
+letters, digits, `_` `.` `-`, not starting with `.` or `-`), at most 255 characters. The message gives the exact
+reason. A digest (`@sha256:...`) is refused on images the challenge builds, because a build tag cannot have one.
 
 ### N-COMPOSE-BUILD-ONLY
 The challenge has a compose file but uses the `tcp` or `http` playbook: the compose file is only used to

@@ -102,3 +102,30 @@ def test_every_code_is_documented():
     anchors |= set(re.findall(r'<a id="([ewn]-[a-z0-9-]+)"></a>', doc))
     missing = sorted(c for c in used if c.lower() not in anchors)
     assert not missing, f"undocumented codes: {missing}"
+
+
+DIGEST = "sha256:" + "a" * 64
+
+
+@pytest.mark.parametrize("ref", [
+    "nssha-1", "my_chall", "my__chall", "my--chall", "a.b", "ghcr.io/polycyber/up:latest",
+    "localhost/chall", "localhost:5000/chall:v1", "chall:V1.0", "chall:_x", f"chall@{DIGEST}",
+    f"chall:v1@{DIGEST}", "Registry.Example.com/x", "PolyCyber/up", "[::1]:5000/chall",
+    "rabb-it-h-o-l_web:latest", "a/b/c/d", "chall:" + "x" * 128,
+])
+def test_image_reference_valid(ref):
+    from challenge_ci import dockerref
+    assert dockerref.problem(ref) is None
+
+
+@pytest.mark.parametrize("ref,why", [
+    ("Mistakes", "capital"), ("UP", "capital"), ("ghcr.io/PolyCyber/up", "capital"), ("my-Image", "capital"),
+    ("chall:", "tag after ':' is empty"), ("chall:a:b", "':'"), ("chall:" + "x" * 129, "129 characters"),
+    ("chall:-v1", "cannot start"), ("a//b", "malformed"), ("chall-", "malformed"), ("-chall", "malformed"),
+    ("a___b", "malformed"), ("chall name", "spaces"), (" chall", "spaces"), ("", "empty"),
+    ("chall@sha256:abc", "digest"), ("bad_host!/x", "'!'"), ("ghcr.io/", "empty"), ("a/" * 128 + "b", "255"),
+])
+def test_image_reference_invalid(ref, why):
+    from challenge_ci import dockerref
+    problem = dockerref.problem(ref)
+    assert problem and why in problem, problem

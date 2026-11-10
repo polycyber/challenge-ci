@@ -8,3 +8,6 @@ services:
       - ./data:/data
     labels:
       - traefik.http.routers.web.rule=Host(`web.example.com`)
+  worker:
+    build: ./worker
+    image: Compose-Mistakes/Worker:latest
