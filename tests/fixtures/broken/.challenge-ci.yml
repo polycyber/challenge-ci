@@ -1,4 +1,5 @@
 flag_format: '^ctf\{.+\}$'
+categories: [crypto, misc, pwn, web]
 timeouts:
   startup: 25
   solve: 30

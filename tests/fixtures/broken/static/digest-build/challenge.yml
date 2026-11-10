@@ -1,0 +1,11 @@
+name: Digest build
+author: ci
+category: web
+description: x
+value: 1
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+flags:
+  - ctf{x}

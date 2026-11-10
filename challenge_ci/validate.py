@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import dockerref
 from . import galvanize as gz
 from .config import Config
 from .discovery import Challenge
@@ -174,9 +175,9 @@ class Validator:
                            "Use `zync` for challenges that need a deployed instance, `standard` otherwise.")
         cat = d.get("category")
         if self.cfg.categories and isinstance(cat, str) and cat not in self.cfg.categories:
-            sug = _suggest(cat, self.cfg.categories) or next((c for c in self.cfg.categories if c.lower() == cat.lower()), None)
-            self._err(ch, "E-CATEGORY", f"category '{cat}' is not one of this event's categories: {', '.join(self.cfg.categories)}",
-                      "category", hint=f"Did you mean '{sug}'?" if sug else "Pick one of the listed categories.")
+            self._err(ch, "E-CATEGORY", f"category '{cat}' is not an accepted category",
+                      "category", hint="Use exactly one of: " + ", ".join(self.cfg.categories) +
+                                       " (same spelling and case; the list is `categories` in .challenge-ci.yml).")
 
     def _scoring(self, ch: Challenge, d: dict) -> None:
         t = d.get("type")
@@ -465,9 +466,8 @@ class Validator:
                 self._err(ch, "E-IMAGE-MISSING", f"the {pb} playbook needs deploy_parameters.image", "deploy_parameters",
                           hint="Set image to the tag of the image built from your Dockerfile, e.g. image: my-challenge "
                                "(CI and the deploy tooling build your Dockerfile with that tag).")
-            elif not re.fullmatch(r"[a-z0-9]+([._/:@-][a-zA-Z0-9]+)*", image):
-                self._err(ch, "E-IMAGE-NAME", f"'{image}' is not a valid Docker image name", "deploy_parameters", "image",
-                          hint="Image names are lowercase: letters, digits, '.', '-', '_', '/', and an optional :tag.")
+            else:
+                self._image_name(ch, image, built=True, path=("deploy_parameters", "image"))
             if compose is not None and compose.file is not None:
                 self._err(ch, "N-COMPOSE-BUILD-ONLY",
                           f"{compose.origin} is only used to build images: the {pb} playbook deploys the single image "
@@ -554,6 +554,11 @@ class Validator:
             if not isinstance(svc, dict):
                 cerr("E-COMPOSE-INVALID", f"service '{name}' is empty or not a mapping", "services", name)
                 continue
+            if isinstance(svc.get("image"), str):
+                why = self._image_problem(svc["image"], built="build" in svc)
+                if why:
+                    cerr("E-IMAGE-NAME", f"service '{name}': '{svc['image']}' is not a valid Docker image name: {why}",
+                         "services", name, "image", hint=_IMAGE_HINT)
             if "image" not in svc and "build" in svc:
                 tag = gz.injected_tag(ch.dir, name)
                 cerr("W-COMPOSE-NO-IMAGE", f"service '{name}' has build: but no image:. Galvanize only receives the compose "
@@ -590,6 +595,19 @@ class Validator:
                      "networks", net, level="warning",
                           hint="Galvanize connects services to Traefik itself when they are listed in expose; drop the external network.")
 
+    def _image_problem(self, image: str, built: bool) -> str | None:
+        """Why `image` cannot be used, or None. `built`: challenges.sh builds and tags it."""
+        why = dockerref.problem(image)
+        if why is None and built and "@" in image:
+            why = ("a digest (@sha256:...) cannot be used as a build tag; the deploy tooling builds this image "
+                   "locally with `docker build -t`, so give it a plain name[:tag]")
+        return why
+
+    def _image_name(self, ch: Challenge, image: str, built: bool, path: tuple) -> None:
+        why = self._image_problem(image, built)
+        if why:
+            self._err(ch, "E-IMAGE-NAME", f"'{image}' is not a valid Docker image name: {why}", *path, hint=_IMAGE_HINT)
+
     def _repo_rules(self, ch: Challenge, d: dict) -> None:
         for pattern in self.cfg.required_files:
             alternatives = [a.strip() for a in pattern.split("|")]
@@ -602,6 +620,10 @@ class Validator:
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
+
+_IMAGE_HINT = ("Image names are lower case: letters, digits and '.', '_', '-' between them, parts separated by '/', "
+               "then an optional :tag (e.g. my-challenge, my-challenge:v2, ghcr.io/org/my-challenge:latest). "
+               "The deploy tooling builds it locally under exactly this name.")
 
 def solver_path(ch: Challenge) -> Path | None:
     hc = ch.data.get("healthcheck")
