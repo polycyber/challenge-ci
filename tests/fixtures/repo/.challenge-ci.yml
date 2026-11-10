@@ -5,3 +5,5 @@ required_files: [README.md]
 timeouts:
   startup: 40
   solve: 60
+# the CFSS tag requirement has dedicated tests
+required_tags: null

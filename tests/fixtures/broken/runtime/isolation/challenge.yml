@@ -1,0 +1,13 @@
+name: Isolation
+author: ci
+category: web
+description: Takes a lock on a volume every instance shares.
+value: 1
+type: zync
+deploy_parameters:
+  expose:
+    - service: web
+      port: 8000
+      type: http
+flags:
+  - ctf{isolation}

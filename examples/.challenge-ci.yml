@@ -39,6 +39,16 @@ default_resource_limits:
   memory: 512m
   pids_limit: 512
 
+# Required tags (default: the CFSS score, e.g. CFSS:0.3/TS:I/E:M/HSFC:N=4-7).
+# required_tags: null
+
+# Capacity planning: footprint projected for the teams, warnings over budget.
+expected_teams: 63
+budgets:
+  memory: 256m
+  image_size: 1g
+  startup: 60
+
 timeouts:
   build: 1200
   startup: 90

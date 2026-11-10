@@ -118,4 +118,9 @@ deploy_parameters:
    only listens on 127.0.0.1, `E-PORT-NOT-LISTENING` when nothing listens on
    it). CI then connects from another container; an `http` endpoint must answer
    HTTP.
-4. **Solve.** See the [solver spec](solver-spec.md).
+4. **Footprint.** After 10 idle seconds, CI measures the instance's RAM and CPU, adds up its image sizes and
+   reports them with its time to be ready (projected for `expected_teams`, checked against `budgets`).
+5. **Second instance.** Unless the challenge is `unique`, CI starts another copy next to the first, under
+   another project name as Galvanize does for each team, and checks both (`E-ISOLATION`).
+6. **Restart.** CI restarts the containers and checks they come back (`E-RESTART`).
+7. **Solve.** See the [solver spec](solver-spec.md). The solver runs after the restart.

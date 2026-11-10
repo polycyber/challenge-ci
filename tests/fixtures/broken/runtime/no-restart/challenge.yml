@@ -1,0 +1,12 @@
+name: No restart
+author: ci
+category: web
+description: Deletes what it needs on its first start.
+value: 1
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: fixture-no-restart
+  http_port: 8000
+flags:
+  - ctf{no_restart}

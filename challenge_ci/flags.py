@@ -77,6 +77,18 @@ class FlagMatcher:
         if not stdout.strip():
             return Verdict(False, "the solver exited successfully but printed nothing on stdout",
                            "Print the flag on standard output (print(flag)). Output on stderr is not searched for the flag.")
+        # The value that goes between the braces, printed on its own.
+        for f in self.flags:
+            if f.type != "static" or "{" not in f.content or not f.content.endswith("}"):
+                continue
+            prefix, inner = f.content[:-1].split("{", 1)
+            if len(inner) >= 3:
+                hay, needle = (stdout.lower(), inner.lower()) if f.case_insensitive else (stdout, inner)
+                if re.search(rf"(?<![\w{{]){re.escape(needle)}(?![\w}}])", hay):
+                    return Verdict(False, "the solver printed the value that goes between the flag's braces, "
+                                          f"not the complete flag {prefix}{{...}}",
+                                   f"Print the whole flag, as players submit it: print(f\"{prefix}{{{{{{value}}}}}}\") "
+                                   "(see the solver spec, section 3).")
         found = _CANDIDATE.findall(stdout)
         if not found:
             return Verdict(False, "the solver exited successfully but its output contains no flag",
@@ -112,8 +124,8 @@ def _describe_gap(got: str, want: str) -> str:
         return "it differs only by surrounding whitespace"
     if "{" in got and "{" in want and got.split("{", 1)[1] == want.split("{", 1)[1]:
         # The prefix is the public flag format, safe to show.
-        return (f"only the prefix differs: the solver got {got.split('{', 1)[0]}{{...}}, "
-                f"challenge.yml has {want.split('{', 1)[0]}{{...}}")
+        return (f"only the prefix differs: {got.split('{', 1)[0]}{{...}} instead of "
+                f"{want.split('{', 1)[0]}{{...}} as in challenge.yml")
     if len(got) != len(want):
         rel = "longer" if len(got) > len(want) else "shorter"
         pos = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))

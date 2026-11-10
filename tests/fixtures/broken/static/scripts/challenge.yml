@@ -1,0 +1,13 @@
+name: Scripts
+author: ci
+category: pwn
+description: Unpinned base image, CRLF script, entrypoint not executable.
+value: 1
+type: zync
+playbook_name: tcp
+deploy_parameters:
+  image: fixture-scripts
+  published_ports:
+    - 1337
+flags:
+  - ctf{scripts}

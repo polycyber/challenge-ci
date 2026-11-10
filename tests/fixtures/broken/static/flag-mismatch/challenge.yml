@@ -1,0 +1,13 @@
+name: Flag mismatch
+author: ci
+category: web
+description: The deployment serves other flags than challenge.yml.
+value: 1
+type: zync
+playbook_name: http
+deploy_parameters:
+  image: fixture-flag-mismatch
+  env:
+    FLAG: ctf{old_flag}
+flags:
+  - ctf{new_flag}

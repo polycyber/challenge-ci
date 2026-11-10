@@ -17,6 +17,7 @@ from typing import Any
 
 import yaml
 
+from . import dockerfile
 from . import galvanize as gz
 from .config import Config
 from .discovery import Challenge
@@ -124,6 +125,9 @@ class ChallengeRun:
     built_images: list[str] = field(default_factory=list)
     extra_networks: list[str] = field(default_factory=list)
     results: dict[str, str] = field(default_factory=dict)   # stage -> passed|failed|skipped (reason)
+    second_projects: list = field(default_factory=list)
+    footprint: dict[str, Any] | None = None
+    startup_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         slug = re.sub(r"[^a-z0-9]+", "-", self.ch.rel.lower()).strip("-")[-40:].strip("-") or "chall"
@@ -134,6 +138,8 @@ class ChallengeRun:
     # convenience
     def err(self, code: str, msg: str, **kw: Any) -> None:
         kw.setdefault("file", self.ch.file)
+        if getattr(self, "_context", ""):
+            msg = f"{self._context}: {msg}"
         self.r.error(code, msg, challenge=self.ch.label, **kw)
 
     def warn(self, code: str, msg: str, **kw: Any) -> None:
@@ -182,7 +188,9 @@ class ChallengeRun:
                         return ok
                     self.r.step(f"[{self.ch.label}] {stage}")
                     if not fn():
-                        self.results[stage] = "failed"
+                        # The first instance worked; only isolation or restart failed.
+                        first_ok = stage == "deploy" and self.startup_seconds > 0
+                        self.results[stage] = "passed" if first_ok else "failed"
                         ok = False
                         break
                     self.results[stage] = "passed"
@@ -308,6 +316,10 @@ class ChallengeRun:
             if res.returncode == 0:
                 self.note("N-IMAGE-PULLED", f"service '{service}' uses image '{image}', which is not built from this challenge; "
                           "it was pulled from its registry")
+                if dockerfile.unpinned(image):
+                    self.warn("W-BASE-UNPINNED", f"service '{service}' pulls '{image}' without a fixed tag",
+                              hint="Without a fixed tag the image can change between this check and the event. Pin a "
+                                   "version, e.g. redis:7.4 instead of redis or redis:latest.")
                 continue
             built = ", ".join(self.built_images) or "nothing"
             self.err("E-IMAGE-NOT-BUILT",
@@ -332,6 +344,26 @@ class ChallengeRun:
         compose_file.write_text(yaml.safe_dump(dep.compose, sort_keys=False))
         self.compose_file = compose_file
         self.r.group(f"compose project deployed by CI ({dep.playbook} playbook)", compose_file.read_text())
+        started = time.time()
+        if not self._up():
+            return False
+        if not self._wait_running():
+            return False
+        if not self._check_ports():
+            return False
+        self.startup_seconds = time.time() - started
+        self.r.ok(f"ready in {self.startup_seconds:.0f}s")
+        self._footprint()
+        if not self._second_instance(limits):
+            self.results["isolation"] = "failed"
+            return False
+        if not self._restart():
+            self.results["restart"] = "failed"
+            return False
+        self.r.ok("deploy passed")
+        return True
+
+    def _up(self) -> bool:
         res = run(self._compose("up", "-d", "--no-build", "--pull", "missing", "--quiet-pull"), timeout=self.timeouts.startup + 300)
         if res.returncode != 0:
             start = re.search(r"unable to start container process: (.*)", res.output)
@@ -341,12 +373,122 @@ class ChallengeRun:
             else:
                 self.err("E-DEPLOY-FAILED", "docker compose up failed", hint=_deploy_hint(res.output), details=tail(res.output))
             return False
-        if not self._wait_running():
-            return False
-        if not self._check_ports():
-            return False
-        self.r.ok("deploy passed")
         return True
+
+    # ── a second team's instance next to the first ────────────────────────
+    def _second_instance(self, limits: dict[str, Any]) -> bool:
+        if "isolation" not in self.stages:
+            self.results["isolation"] = "skipped"
+            return True
+        if self.params.get("unique"):
+            self.results["isolation"] = "n/a (unique)"
+            return True
+        main = (self.project, self.compose_file, self.deployment)
+        second = f"{self.project}-2"
+        try:
+            dep2 = gz.build_deployment(self.data, getattr(self, "compose", None), project=second, limits=limits,
+                                       tag_injections=getattr(self, "tag_injections", None))
+        except (gz.GalvanizeError, KeyError, ValueError):
+            self.results["isolation"] = "skipped"
+            return True
+        f2 = self.workdir / "deploy-2.yml"
+        f2.write_text(yaml.safe_dump(dep2.compose, sort_keys=False))
+        self.r.step(f"[{self.ch.label}] isolation: a second instance next to the first, as for a second team")
+        self.project, self.compose_file, self.deployment = second, f2, dep2
+        self._context = "second instance (another team's, running next to the first)"
+        self.second_projects.append((second, f2))
+        try:
+            ok = self._up() and self._wait_running() and self._check_ports()
+            if ok:
+                # The first instance must still be fine too.
+                self.project, self.compose_file, self.deployment = main
+                self._context = "first instance, after a second one started next to it"
+                ok = self._wait_running() and self._check_ports()
+        finally:
+            self.project, self.compose_file, self.deployment = main
+            self._context = ""
+            run(["docker", "compose", "-p", second, "-f", str(f2), "down", "-v", "--remove-orphans", "-t", "3"], timeout=180)
+        if ok:
+            self.results["isolation"] = "passed"
+            self.r.ok("two instances run side by side")
+        else:
+            self.err("E-ISOLATION", "the challenge cannot run once per team: a second instance next to the first fails "
+                     "(see the error above)",
+                     hint="Galvanize starts one copy of the project per team on the same Docker host. Look for state "
+                          "shared between copies: volumes or networks with a fixed `name:` or `external: true`, fixed "
+                          "host paths, or anything else global on the host. If one shared instance is intended, set "
+                          "deploy_parameters.unique: true.")
+        return ok
+
+    # ── restart ───────────────────────────────────────────────────────────
+    def _restart(self) -> bool:
+        if "restart" not in self.stages:
+            self.results["restart"] = "skipped"
+            return True
+        self.r.step(f"[{self.ch.label}] restart: the containers are restarted, as after a crash or a host reboot")
+        res = run(self._compose("restart", "-t", "5"), timeout=180)
+        self._context = "after a restart"
+        try:
+            ok = res.returncode == 0 and self._wait_running() and self._check_ports()
+        finally:
+            self._context = ""
+        if ok:
+            self.results["restart"] = "passed"
+            self.r.ok("comes back after a restart")
+        else:
+            self.err("E-RESTART", "the challenge does not come back after its containers restart",
+                     hint="Docker restarts crashed containers (restart: unless-stopped) and everything after a host "
+                          "reboot. Make startup repeatable: do not delete or move files the service needs on its first "
+                          "run, and do not rely on state that only exists before the first start.",
+                     details=tail(res.output, 20))
+        return ok
+
+    # ── resource footprint ────────────────────────────────────────────────
+    def _footprint(self) -> None:
+        images = sorted(set(self.deployment.images.values()))
+        size = 0
+        for img in images:
+            r = run(["docker", "image", "inspect", "-f", "{{.Size}}", img], timeout=60)
+            if r.returncode == 0 and r.output.strip().isdigit():
+                size += int(r.output.strip())
+        time.sleep(IDLE_SECONDS)
+        ids = [c["Id"] for c in self._containers().values() if c["State"]["Status"] == "running"]
+        mem, cpu = 0, 0.0
+        samples = 3
+        for _ in range(samples):
+            r = run(["docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}\t{{.MemUsage}}", *ids], timeout=60)
+            m_total, c_total = 0, 0.0
+            for line in r.output.splitlines():
+                parts = line.split("\t")
+                if len(parts) != 2:
+                    continue
+                c_total += float(parts[0].strip().rstrip("%") or 0)
+                m_total += parse_docker_size(parts[1].split("/")[0])
+            mem = max(mem, m_total)
+            cpu += c_total / samples
+        cores = cpu / 100
+        teams = self.cfg.expected_teams
+        instances = 1 if self.params.get("unique") else (teams or 1)
+        self.footprint = {"startup": self.startup_seconds, "memory": mem, "cpu": cores, "image_size": size,
+                          "instances": instances if teams else None}
+        line = (f"idle footprint per instance: {human_size(mem)} RAM, {cores:.2f} CPU cores, "
+                f"{human_size(size)} of images, ready in {self.startup_seconds:.0f}s")
+        if teams:
+            line += (f"; for {instances} instance(s) ({'one shared' if instances == 1 else f'{teams} teams'}): "
+                     f"{human_size(mem * instances)} RAM, {cores * instances:.1f} cores")
+        self.r.ok(line)
+        b = self.cfg.budgets or {}
+        from .config import parse_size
+        checks = [("memory", mem, parse_size(b["memory"]) if "memory" in b else None, human_size),
+                  ("cpu", cores, b.get("cpu"), lambda v: f"{v:.2f} cores"),
+                  ("image_size", size, parse_size(b["image_size"]) if "image_size" in b else None, human_size),
+                  ("startup", self.startup_seconds, b.get("startup"), lambda v: f"{v:.0f}s")]
+        for key, value, limit, fmt in checks:
+            if limit is not None and value > limit:
+                self.warn("W-BUDGET", f"{key.replace('_', ' ')} per instance is {fmt(value)}, over the budget of {fmt(limit)}",
+                          hint="The event runs one instance per team on shared hosts. Reduce it (smaller base image, fewer "
+                               "workers/processes, lazy start) or agree on an exception with the infrastructure team "
+                               "(budgets in .challenge-ci.yml).")
 
     def _compose(self, *args: str) -> list[str]:
         return ["docker", "compose", "-p", self.project, "-f", str(self.compose_file), *args]
@@ -686,6 +828,8 @@ class ChallengeRun:
 
     # ── cleanup ───────────────────────────────────────────────────────────
     def cleanup(self) -> None:
+        for proj, f in self.second_projects:
+            run(["docker", "compose", "-p", proj, "-f", str(f), "down", "-v", "--remove-orphans", "-t", "3"], timeout=180)
         if getattr(self, "compose_file", None):
             run(self._compose("down", "-v", "--remove-orphans", "-t", "3"), timeout=180)
         for net in self.extra_networks:
@@ -696,6 +840,27 @@ class ChallengeRun:
             run(["docker", "image", "rm", "-f", f"{self.project}-solver"], timeout=60)
         if self.workdir:
             shutil.rmtree(self.workdir, ignore_errors=True)
+
+
+IDLE_SECONDS = int(os.environ.get("CHALLENGE_CI_IDLE_SECONDS", "10"))
+_UNITS = {"b": 1, "kb": 1000, "kib": 1024, "mb": 1000 ** 2, "mib": 1024 ** 2, "gb": 1000 ** 3, "gib": 1024 ** 3,
+          "tb": 1000 ** 4, "tib": 1024 ** 4}
+
+
+def parse_docker_size(text: str) -> int:
+    """'12.5MiB', '1.2GB', '0B' (docker stats) -> bytes."""
+    m = re.fullmatch(r"\s*([\d.]+)\s*([a-zA-Z]*)\s*", text)
+    if not m:
+        return 0
+    return int(float(m.group(1)) * _UNITS.get(m.group(2).lower() or "b", 1))
+
+
+def human_size(n: float) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GiB"
 
 
 def _container_output(container: str) -> tuple[str, str]:

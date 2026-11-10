@@ -1,0 +1,9 @@
+services:
+  web:
+    build: .
+    image: fixture-isolation
+    volumes:
+      - data:/data
+volumes:
+  data:
+    name: fixture-isolation-shared-data

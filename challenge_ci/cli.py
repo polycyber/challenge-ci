@@ -42,6 +42,7 @@ def _load(args) -> tuple[Path, config_mod.Config, Reporter]:
                        hint="Fix .challenge-ci.yml (see docs/configuration.md of challenge-ci).")
         reporter.write_summary()
         sys.exit(2)
+    reporter.allowed = lambda label: set(cfg.override_for(label).get("allow") or [])
     return root, cfg, reporter
 
 
@@ -158,7 +159,7 @@ def cmd_plan(args) -> int:
         if not instanced and not solver:
             continue
         matrix.append({"path": ch.rel, "name": ch.name or ch.rel,
-                       "stages": "build,deploy,solve" if instanced else "solve"})
+                       "stages": "build,deploy,isolation,restart,solve" if instanced else "solve"})
     out = os.environ.get("GITHUB_OUTPUT")
     payload = json.dumps({"include": matrix})
     if out:
@@ -197,6 +198,7 @@ def cmd_test(args) -> int:
     stages = set(s.strip() for s in args.stages.split(",") if s.strip())
     problem = None
     rows = []
+    footprints = []
     for ch in selected:
         if reporter.errors(ch.label):
             reporter.step(f"[{ch.label}] skipping build/deploy/solve: fix the validation errors first")
@@ -210,24 +212,53 @@ def cmd_test(args) -> int:
         if problem is None:
             problem = docker_available() or ""
         if problem:
-            reporter.error("E-DOCKER", f"cannot run the runtime checks: {problem}",
-                           hint="Start Docker (Docker Desktop/OrbStack/dockerd) and retry, or run `challenge-ci validate` for static checks only.")
-            rows.append((ch, {"validate": "passed", "runtime": "not run"}))
+            if not any(d.code == "E-DOCKER" for d in reporter.diagnostics):
+                reporter.error("E-DOCKER", f"cannot run the runtime checks: {problem}",
+                               hint="Start Docker (Docker Desktop/OrbStack/dockerd) and retry, or run `challenge-ci validate` for static checks only.")
+            rows.append((ch, {"validate": "passed", "build": "not run (no Docker)"}))
             continue
         run = ChallengeRun(root, cfg, ch, reporter, keep=args.keep, stages=set(stages))
         run.execute()
         rows.append((ch, {"validate": "passed", **run.results}))
-    table = ["| Challenge | Validate | Build | Deploy | Solve |", "|---|---|---|---|---|"]
+        if run.footprint:
+            footprints.append((ch, run.footprint))
+    table = ["| Challenge | Validate | Build | Deploy | Isolation | Restart | Solve |", "|---|---|---|---|---|---|---|"]
     for ch, res in rows:
-        table.append(f"| `{ch.rel}` | " + " | ".join(_cell(res.get(k, "–")) for k in ("validate", "build", "deploy", "solve")) + " |")
+        table.append(f"| `{ch.rel}` | " + " | ".join(_cell(res.get(k, "–")) for k in STAGE_COLUMNS) + " |")
     reporter.summary("### Challenge checks\n" + "\n".join(table))
+    if footprints:
+        reporter.summary(_footprint_markdown(footprints, cfg.expected_teams))
     if not reporter.github:
         _print_table(rows)
+        if footprints:
+            print("\n" + _footprint_markdown(footprints, cfg.expected_teams), file=sys.stderr)
     return _finish(reporter, selected, root, "Test")
 
 
+STAGE_COLUMNS = ("validate", "build", "deploy", "isolation", "restart", "solve")
+
+
+def _footprint_markdown(footprints, teams) -> str:
+    from .runtime import human_size
+    head = "| Challenge | Ready in | Idle RAM | Idle CPU | Images |" + (" Instances | Event RAM | Event CPU |" if teams else "")
+    sep = "|---|---|---|---|---|" + ("---|---|---|" if teams else "")
+    lines = [f"### Resource footprint (per instance, idle)" + (f", projected for {teams} teams" if teams else ""), "", head, sep]
+    tot_mem = tot_cpu = 0.0
+    for ch, f in footprints:
+        row = (f"| `{ch.rel}` | {f['startup']:.0f}s | {human_size(f['memory'])} | {f['cpu']:.2f} | {human_size(f['image_size'])} |")
+        if teams:
+            n = f["instances"] or 1
+            tot_mem += f["memory"] * n
+            tot_cpu += f["cpu"] * n
+            row += f" {n} | {human_size(f['memory'] * n)} | {f['cpu'] * n:.1f} |"
+        lines.append(row)
+    if teams and len(footprints) > 1:
+        lines.append(f"| **total** | | | | | | **{human_size(tot_mem)}** | **{tot_cpu:.1f}** |")
+    return "\n".join(lines)
+
+
 def _print_table(rows) -> None:
-    cols = ("validate", "build", "deploy", "solve")
+    cols = STAGE_COLUMNS
     width = max([len("challenge")] + [len(ch.rel) for ch, _ in rows])
     mark = {"passed": "ok", "failed": "FAILED"}
     lines = ["", f"{'challenge':<{width}}  " + "  ".join(f"{c:<10}" for c in cols)]
@@ -289,7 +320,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("paths", nargs="*",
                    help="challenge directories (default: the challenges changed on this branch, incl. uncommitted files)")
     p.add_argument("--base", help="branch to compare with when no path is given (default: upstream/main, else origin/main)")
-    p.add_argument("--stages", default="build,deploy,solve", help="comma-separated subset of build,deploy,solve")
+    p.add_argument("--stages", default="build,deploy,isolation,restart,solve",
+                   help="comma-separated subset of build,deploy,isolation,restart,solve")
     p.add_argument("--keep", action="store_true", help="leave the deployment running afterwards (for debugging)")
     p.add_argument("--no-validate", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_test)

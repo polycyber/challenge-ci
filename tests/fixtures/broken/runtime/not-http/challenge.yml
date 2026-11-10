@@ -9,4 +9,4 @@ deploy_parameters:
   image: fixture-not-http
   http_port: 1337
 flags:
-  - ctf{x}
+  - ctf{not_http}

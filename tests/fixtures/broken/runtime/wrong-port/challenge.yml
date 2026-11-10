@@ -9,4 +9,4 @@ deploy_parameters:
   image: fixture-wrong-port
   http_port: 8080
 flags:
-  - ctf{x}
+  - ctf{wrong_port}

@@ -34,6 +34,10 @@ list is used instead of the defaults, so repeat the defaults you want to keep.
 | `solve_attempts` | `1` | | Attempts before a solver failure counts |
 | `mask_flags` | `true` | | Hide the challenge's flags in GitHub logs |
 | `solver_image` | `ghcr.io/polycyber/challenge-ci-solver:1` | | Default image solvers run in (wins over the workflow's `solver-image` input) |
+| `placeholders` | the PolyPwn template texts (`Nom du défi`, `Auteur·e`, `ch4nge-m3`, `si nécessaire`, `facile/moyen/dur`...), `FIXME`, `lorem ipsum`, `changeme` | replaces | Template text that must not remain in any text field (case-insensitive, whole words). `null` turns the check off |
+| `required_tags` | the CFSS score: `^CFSS:\d+(\.\d+)?/TS:[A-Z]/E:[A-Z]/HSFC:[YN]=\d+-\d+$` | replaces | Tags every challenge needs: a list of `{name, pattern, example, prefix}`. `null` turns the check off |
+| `expected_teams` | none | | Number of teams: the footprint report projects each challenge for that many instances (1 for `unique` challenges) |
+| `budgets` | none | | Per-instance limits that raise `W-BUDGET`: `memory` (`256m`), `cpu` (cores), `image_size` (`1g`), `startup` (seconds) |
 | `overrides` | none | per challenge | Settings for some challenges only, see below |
 
 ### Per-challenge overrides
@@ -46,7 +50,8 @@ they are applied in file order and later ones win.
 |---|---|
 | `timeouts` | `build` / `startup` / `solve` seconds for these challenges |
 | `solve_attempts` | Attempts for these challenges' solvers |
-| `skip` | Stages not run: any of `build`, `deploy`, `solve` (validation always runs) |
+| `skip` | Stages not run: any of `build`, `deploy`, `isolation` (the second instance), `restart`, `solve`. Validation always runs |
+| `allow` | Error codes accepted for these challenges: they are reported as warnings and no longer fail CI (e.g. `[E-COMPOSE-DANGEROUS]` for a jail that needs extra privileges). Use sparingly, and say why in a comment |
 
 Some settings live in `challenge.yml` itself, because they belong to the
 challenge rather than to CI: `deploy_parameters.resource_limits` (also used by
@@ -139,6 +144,51 @@ deploy_parameters:
     memory: 2g
 ```
 
+**Change or drop the required CFSS tag** (`required_tags` replaces the default):
+
+```yaml
+required_tags:
+  - name: CFSS score
+    pattern: '^CFSS:\d+(\.\d+)?/TS:[A-Z]/E:[A-Z]/HSFC:[YN]=\d+-\d+$'
+    example: CFSS:0.3/TS:I/E:M/HSFC:N=4-7
+    prefix: CFSS                 # a tag starting with this but malformed gets a precise message
+  - name: difficulty
+    pattern: '^(facile|moyen|dur)$'
+    example: moyen
+```
+
+```yaml
+required_tags: null              # no tag requirement
+```
+
+**Template markers of your own** (`placeholders` replaces the default list, so
+repeat the ones you keep):
+
+```yaml
+placeholders: [Nom du défi, Auteur·e, ch4nge-m3, FIXME, lorem ipsum, changeme, "TODO: description"]
+```
+
+**Capacity planning:** every runtime check reports the idle footprint of one
+instance (RAM, CPU, image size, time to be ready). With the team count, the run
+summary projects it for the whole event, and budgets flag heavy challenges:
+
+```yaml
+expected_teams: 63
+budgets:
+  memory: 256m
+  cpu: 0.5
+  image_size: 1g
+  startup: 60
+```
+
+**Accept a risk on purpose** (the error becomes a warning for this challenge only):
+
+```yaml
+overrides:
+  challenges/pwn/jail:
+    allow: [E-COMPOSE-DANGEROUS]   # nsjail needs SYS_ADMIN; reviewed by <name> on <date>
+```
+
 **A slow challenge, a flaky solver, a challenge CI cannot run:**
 
 ```yaml
@@ -152,6 +202,8 @@ overrides:
     skip: [build, deploy, solve]
   challenges/web/legacy-solver:        # solver not migrated to the spec yet
     skip: [solve]
+  challenges/web/stateful-shared:      # intentionally one instance for everyone, but not marked unique
+    skip: [isolation]
 ```
 
 **A playbook CI does not know** (a custom Galvanize playbook): allow it, and
@@ -198,4 +250,5 @@ For local runs and special setups:
 | `CHALLENGE_CI_HELPER_IMAGE` | Image used to probe ports (default `python:3.12-alpine`) |
 | `CHALLENGE_CI_DOCS` | Base URL of the docs linked from messages |
 | `CHALLENGE_CI_REPORT` | Also write every diagnostic as JSON to this file (same as `--report`) |
+| `CHALLENGE_CI_IDLE_SECONDS` | How long an instance idles before its footprint is measured (default 10) |
 | `NO_COLOR` | No colours in terminal output |

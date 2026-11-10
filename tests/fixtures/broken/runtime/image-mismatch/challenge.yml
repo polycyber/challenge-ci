@@ -9,4 +9,4 @@ deploy_parameters:
   image: registry.invalid/polycyber/does-not-exist:latest
   published_ports: [1337]
 flags:
-  - ctf{x}
+  - ctf{image_mismatch}

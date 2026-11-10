@@ -1,0 +1,13 @@
+name: Dangerous
+author: ci
+category: pwn
+description: A jail that asks for too much.
+value: 1
+type: zync
+deploy_parameters:
+  expose:
+    - service: jail
+      port: 1337
+      type: tcp
+flags:
+  - ctf{dangerous}

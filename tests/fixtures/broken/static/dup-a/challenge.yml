@@ -1,0 +1,8 @@
+name: dup-a
+author: ci
+category: misc
+description: x
+value: 1
+type: standard
+flags:
+  - ctf{same_flag_twice}
