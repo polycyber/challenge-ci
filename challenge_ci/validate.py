@@ -234,7 +234,7 @@ class Validator:
         flags = d.get("flags")
         if flags is None or flags == []:
             self._err(ch, "E-NO-FLAG", "the challenge has no flags; nobody could solve it",
-                      hint="Add:\nflags:\n  - polycyber{...}")
+                      hint=f"Add:\nflags:\n  - {self.cfg.example_flag()}")
             return
         if not self._expect(ch, "flags", flags, (list,), "a list"):
             return
@@ -254,7 +254,7 @@ class Validator:
                     self._err(ch, "E-FLAG", f"flags[{i}].data must be case_sensitive or case_insensitive, got {data!r}", "flags", i)
             else:
                 self._err(ch, "E-FLAG", f"flags[{i}] must be text or a mapping, got {self._type_name(f)}", "flags", i,
-                          hint="If the flag contains characters YAML treats specially, quote it: - \"polycyber{...}\"")
+                          hint=f"If the flag contains characters YAML treats specially, quote it: - \"{self.cfg.example_flag()}\"")
                 continue
             if not isinstance(content, str) or not content:
                 self._err(ch, "E-FLAG", f"flags[{i}] has no content", "flags", i)
@@ -443,7 +443,7 @@ class Validator:
         if env is not None:
             if not isinstance(env, dict):
                 self._err(ch, "E-TYPE", "deploy_parameters.env must be a mapping of VARIABLE: value", "deploy_parameters", "env",
-                          hint="env:\n  FLAG: polycyber{...}")
+                          hint=f"env:\n  FLAG: {self.cfg.example_flag()}")
             else:
                 for k, v in env.items():
                     if isinstance(v, (dict, list)):

@@ -10,7 +10,8 @@ challenges_root: challenges
 ignore:
   - example_challenge/**
 
-# Every static flag must match this (case-insensitive).
+# Every static flag must match this (case-insensitive). No default: set it
+# for each event (another event would use e.g. '^24hCTF\{.+\}$').
 flag_format: '^polycyber\{.+\}$'
 
 # Accepted categories, exact spelling and case, so "Steg" / "stegano" /
@@ -43,6 +44,7 @@ default_resource_limits:
 # required_tags: null
 
 # Capacity planning: footprint projected for the teams, warnings over budget.
+# 63 = PolyPwn's scale (about 250 players in teams of 4); set your event's.
 expected_teams: 63
 budgets:
   memory: 256m

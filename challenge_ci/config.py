@@ -116,6 +116,12 @@ class Config:
     # repository root (globs ok): {"web/catlab1": {"timeouts": {"startup": 180}, "skip": ["solve"]}}
     overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
 
+    def example_flag(self, inner: str = "...") -> str:
+        """A sample flag for hints: the flag_format's literal prefix if it has one (^ctf\\{ -> ctf{...}), else flag{...}."""
+        import re
+        m = re.match(r"^\^?([A-Za-z0-9_\-]+)\\\{", self.flag_format or "")
+        return f"{m.group(1) if m else 'flag'}{{{inner}}}"
+
     def is_ignored(self, rel_path: str) -> bool:
         rel_path = rel_path.strip("/")
         for pattern in self.ignore:

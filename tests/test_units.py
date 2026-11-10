@@ -288,3 +288,18 @@ def test_bare_value_is_named(out):
 
 def test_wrapped_value_passes():
     assert FlagMatcher.from_challenge({"flags": ["polycyber{s3cr3t_v4lue}"]}).check("polycyber{s3cr3t_v4lue}").ok
+
+
+@pytest.mark.parametrize("fmt,example", [
+    (None, "flag{...}"), (r"^polycyber\{.+\}$", "polycyber{...}"), (r"^CTF\{[a-z0-9_]+\}$", "CTF{...}"),
+    (r"^(flag|FLAG)\{.+\}$", "flag{...}"), (r"^24hCTF\{.+\}", "24hCTF{...}"),
+])
+def test_example_flag_follows_flag_format(fmt, example):
+    from challenge_ci.config import Config
+    assert Config(flag_format=fmt).example_flag() == example
+
+
+def test_hints_use_the_repository_flag_format(tmp_path):
+    yml = "name: x\nauthor: x\ncategory: Misc\ndescription: x\nvalue: 1\ntype: standard\n"
+    (d,) = [d for d in _validate(tmp_path, yml, "flag_format: '^24hCTF\\{.+\\}$'\nrequired_tags: null\n") if d.code == "E-NO-FLAG"]
+    assert "24hCTF{...}" in d.hint and "polycyber" not in d.hint
