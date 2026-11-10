@@ -104,7 +104,15 @@ ignore:
 
 (Directories named `example` are always ignored, like Galvanize does.)
 
-**Enforce the event's flag format** (a warning instead of an error during a migration):
+**Enforce the event's flag format.** There is no default: without `flag_format`,
+flags are not checked against any format, and hints show `flag{...}` as the
+example. Each event sets its own regex (hints then use its prefix):
+
+```yaml
+flag_format: '^24hCTF\{[A-Za-z0-9_!?-]+\}$'
+```
+
+A warning instead of an error during a migration:
 
 ```yaml
 flag_format: '^polycyber\{.+\}$'

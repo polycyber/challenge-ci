@@ -6,6 +6,23 @@ On a pull request, they appear inline in the *Files changed* tab and in the
 summary of the run. Locally, `challenge-ci validate` / `challenge-ci test`
 print the same messages.
 
+## Errors, warnings and notes
+
+| Prefix | Level | Effect |
+|---|---|---|
+| `E-` | error | **The check fails**: `challenge-ci` exits with code 1 and the required `challenge-ci result` job is red, so the pull request shows a failed check. For that challenge, the later stages are skipped: a validation error skips build, deploy and solve; a build error skips deploy and solve; a deploy error (ports, second instance, restart included) skips solve. Other challenges are still checked, each in its own job. |
+| `W-` | warning | Reported (annotation on the pull request, job summary, terminal) but **the pipeline continues and can pass**. Something to look at, often legitimate. |
+| `N-` | note | Information only; never affects the result. |
+
+A few levels can be changed:
+
+* `E-FLAG-FORMAT` follows `flag_format_level` (`error` or `warning`), and only runs when the repository sets
+  `flag_format`.
+* `E-SOLVER-REQUIRED` follows `require_solver` (`off`, `warning` or `error`).
+* A fixed host port is `E-PORTS-FIXED-HOST`, or `W-PORTS-FIXED-HOST` on a `unique: true` challenge.
+* `overrides.<challenge dir>.allow: [E-...]` turns the listed errors into warnings for that challenge only,
+  when a maintainer accepts the risk (see [configuration](configuration.md#per-challenge-overrides)).
+
 ## YAML and file layout
 
 ### E-YAML-SYNTAX

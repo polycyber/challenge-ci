@@ -124,8 +124,8 @@ def _hint_for(exc: yaml.MarkedYAMLError, bad_line: str) -> str:
         return f"A value cannot start with '{m.group(1)}' in YAML. Put the value in quotes."
     if "flow sequence" in problem or "flow mapping" in problem:
         return ("Inside [ ... ] or { ... }, characters like { } , : have a special meaning, so a value such as "
-                "[polycyber{x}] breaks. Quote the value ([\"polycyber{x}\"]) or use a block list:\n"
-                "flags:\n  - polycyber{x}")
+                "[flag{x}] breaks. Quote the value ([\"flag{x}\"]) or use a block list:\n"
+                "flags:\n  - flag{x}")
     if "mapping values are not allowed" in problem:
         return ("This line has a ': ' inside an unquoted value (YAML thinks it starts a new key). "
                 "Quote the whole value, or use a block scalar: `description: |-` then the text indented on the next lines.")
