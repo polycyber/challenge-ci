@@ -1,0 +1,30 @@
+#!/bin/sh
+# Run challenge-ci from its container image, against the host's Docker engine.
+# Usage (from anywhere inside a challenge repository):
+#   challenge-ci-docker test                    # challenges changed on this branch
+#   challenge-ci-docker test web/my-challenge   # one challenge
+#   challenge-ci-docker validate
+# The image is built from this checkout of challenge-ci on first use
+# (CHALLENGE_CI_IMAGE overrides it; REBUILD=1 forces a rebuild).
+set -eu
+
+image="${CHALLENGE_CI_IMAGE:-challenge-ci:local}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+socket="${DOCKER_SOCKET:-/var/run/docker.sock}"
+
+if [ "${REBUILD:-0}" = 1 ] || ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "building $image from $here ..." >&2
+    docker build -q -t "$image" "$here" >/dev/null
+fi
+
+# Mount the whole git repository at the same path as on the host, so paths
+# in messages are the ones you see, and git can compute what changed.
+repo="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+tty=""
+[ -t 1 ] && tty="-t"
+
+exec docker run --rm -i $tty \
+    -v "$socket:/var/run/docker.sock" \
+    -v "$repo:$repo" -w "$(pwd)" \
+    -e NO_COLOR="${NO_COLOR:-}" \
+    "$image" "$@"

@@ -110,6 +110,10 @@ def _describe_gap(got: str, want: str) -> str:
         return "it differs only in upper/lower case; set data: case_insensitive on the flag if both should be accepted"
     if got.strip() == want.strip():
         return "it differs only by surrounding whitespace"
+    if "{" in got and "{" in want and got.split("{", 1)[1] == want.split("{", 1)[1]:
+        # The prefix is the public flag format, safe to show.
+        return (f"only the prefix differs: the solver got {got.split('{', 1)[0]}{{...}}, "
+                f"challenge.yml has {want.split('{', 1)[0]}{{...}}")
     if len(got) != len(want):
         rel = "longer" if len(got) > len(want) else "shorter"
         pos = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))

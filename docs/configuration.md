@@ -38,4 +38,5 @@ The caller workflow (see [`examples/challenges.yml`](../examples/challenges.yml)
 | `runs-on` | `ubuntu-latest` | Runner label |
 | `lfs` | `false` | Fetch Git LFS files |
 | `repo-path` | `.` | Challenge repository directory inside the checkout |
+| `tool-path` | none | Install challenge-ci from this directory of the checkout instead of `ci-repository@ci-ref` (self-test, `act`) |
 | `solver-image` | from the ci repository owner | Default solver image |

@@ -1,0 +1,20 @@
+name: Inline compose OK
+author: ci
+category: web
+description: Deployed from an inline compose_definition; images built from compose.yaml.
+value: 100
+type: zync
+playbook_name: custom_compose
+deploy_parameters:
+  compose_definition: |-
+    services:
+      app:
+        image: fixture-inline-compose-app
+        environment:
+          FLAG: ctf{inline_ok}
+  expose:
+    - service: app
+      port: 8000
+      type: http
+flags:
+  - ctf{inline_ok}

@@ -72,19 +72,48 @@ job named after the challenge directory, with its own log.
 Fork pull requests run with a read-only token and no secrets, which is all the
 pipeline needs (no image is pushed anywhere).
 
-## Running it locally
+## Check your challenge before pushing
 
-Authors can run exactly what CI runs (Python 3.10+ and Docker):
+Authors run exactly what CI runs, on their own machine, before pushing to
+their fork. Two ways to get it; both need Docker running.
+
+**With Python 3.10+** (pipx keeps it isolated):
 
 ```sh
-pipx install git+https://github.com/polycyber/challenge-ci@v1
-
-challenge-ci validate                        # every challenge, no Docker
-challenge-ci validate challenges/web/notes   # one challenge
-challenge-ci test challenges/web/notes       # build, deploy, check ports, solve
-challenge-ci test challenges/web/notes --keep          # leave it running
-challenge-ci test challenges/web/notes --stages build  # only build
+pipx install /path/to/challenge-ci        # a clone of this repository
+# once published: pipx install git+https://github.com/polycyber/challenge-ci@v1
 ```
+
+**With Docker only** (Linux, macOS, Windows/WSL): the wrapper builds a small
+image from a clone of this repository on first use and drives your Docker
+engine through its socket.
+
+```sh
+/path/to/challenge-ci/scripts/challenge-ci-docker test
+```
+
+Without the wrapper (e.g. PowerShell), build the image once with
+`docker build -t challenge-ci:local /path/to/challenge-ci`, then from the root of
+the challenge repository run
+`docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock -v "${PWD}:${PWD}" -w "${PWD}" challenge-ci:local test`.
+
+Then, from anywhere in your clone of the challenge repository:
+
+```sh
+challenge-ci test                            # the challenges your branch changed, uncommitted work included
+challenge-ci test challenges/web/notes       # a given challenge
+challenge-ci test challenges/web/notes --keep          # leave it running to poke at it
+challenge-ci test challenges/web/notes --stages build  # only some stages: build,deploy,solve
+challenge-ci validate                        # static checks of every challenge, no Docker
+challenge-ci validate --changed              # static checks of what you changed
+```
+
+"What your branch changed" is computed like CI does on a pull request: every
+file changed since your branch left `upstream/main` (the main repository, as set
+up in CONTRIBUTING), or `origin/main` when there is no `upstream` remote, plus
+staged, unstaged and untracked files. Use `--base <branch>` to compare with
+something else. The run ends with a table of each challenge's stages and the
+same messages CI would show.
 
 ## Documentation
 

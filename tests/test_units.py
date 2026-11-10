@@ -67,6 +67,8 @@ def test_flag_matcher():
     assert not v.ok and "case" in v.message
     assert "nothing" in m.check("").message
     assert "no flag" in m.check("done").message
+    v = m.check("flag{a}")
+    assert not v.ok and "only the prefix differs" in v.message and "flag{...}" in v.message
 
 
 def test_compose_inline_mapping_rejected(tmp_path):

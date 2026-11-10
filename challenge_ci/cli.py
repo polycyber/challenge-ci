@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -81,10 +82,48 @@ def _validate(root, cfg, reporter, selected: list[Challenge], everything: list[C
     return v
 
 
+def _warn_orphans(reporter: Reporter, root: Path, paths: list[str]) -> None:
+    for f in paths:
+        reporter.warning("W-NO-CHALLENGE-YML", f"{f} changed, but neither its directory nor a parent holds a challenge.yml",
+                         hint="Every challenge directory needs a challenge.yml (exact name, lowercase). If this file is not part "
+                              "of a challenge, ignore this or add its path to `ignore` in .challenge-ci.yml.",
+                         file=root / f)
+
+
+def _changed_locally(root: Path, cfg, reporter: Reporter, everything: list[Challenge], base: str | None) -> list[Challenge] | None:
+    """Challenges changed on this branch (same rule as CI, plus uncommitted work). None if undeterminable."""
+    from .discovery import BaseNotFound, default_base, local_changed_files, select_files
+    try:
+        base = base or default_base(root)
+        files = local_changed_files(root, base)
+    except BaseNotFound as exc:
+        reporter.error("E-NO-BASE", f"cannot tell what changed: {exc}",
+                       hint="Add the main repository as a remote (git remote add upstream <url> && git fetch upstream), "
+                            "pass --base <branch>, or name the challenge(s) to check.")
+        return None
+    except subprocess.CalledProcessError as exc:
+        reporter.error("E-NO-BASE", f"cannot tell what changed: git failed ({(exc.stderr or '').strip()[:200]})",
+                       hint="Run challenge-ci inside the git clone of the challenge repository, or name the challenge(s) to check.")
+        return None
+    sel = select_files(root, cfg, everything, files, since=f"since {base}")
+    if cfg.path and any(f == cfg.path.relative_to(root).as_posix() for f in files):
+        reporter.step(".challenge-ci.yml changed: CI will validate every challenge (`challenge-ci validate`)")
+    reporter.step(sel.reason + (": " + ", ".join(c.rel for c in sel.challenges) if sel.challenges else ""))
+    _warn_orphans(reporter, root, sel.orphan_paths)
+    return sel.challenges
+
+
 def cmd_validate(args) -> int:
     root, cfg, reporter = _load(args)
     everything = find_challenges(root, cfg)
-    selected = _resolve_paths(root, cfg, args.paths, reporter) if args.paths else everything
+    if args.paths:
+        selected = _resolve_paths(root, cfg, args.paths, reporter)
+    elif args.changed:
+        selected = _changed_locally(root, cfg, reporter, everything, args.base)
+        if selected is None:
+            return _finish(reporter, [], root, "Validation")
+    else:
+        selected = everything
     reporter.step(f"validating {len(selected)} challenge(s) under {root}")
     _validate(root, cfg, reporter, selected, everything)
     return _finish(reporter, selected, root, "Validation")
@@ -102,11 +141,7 @@ def cmd_plan(args) -> int:
     sel = select(root, cfg, everything, event_name=event_name, event_path=os.environ.get("GITHUB_EVENT_PATH"),
                  default_branch=args.default_branch, only=only or None)
     reporter.step(f"{sel.reason}")
-    for f in sel.orphan_paths:
-        reporter.warning("W-NO-CHALLENGE-YML", f"{f} changed, but neither its directory nor a parent holds a challenge.yml",
-                         hint="Every challenge directory needs a challenge.yml (exact name, lowercase). If this file is not part "
-                              "of a challenge, ignore this or add its path to `ignore` in .challenge-ci.yml.",
-                         file=root / f)
+    _warn_orphans(reporter, root, sel.orphan_paths)
     if sel.all_selected:
         for p in find_lookalikes(root, cfg):
             reporter.error("E-CHALLENGE-FILE-NAME", f"{p.name} looks like a challenge file but is not named challenge.yml",
@@ -141,7 +176,15 @@ def cmd_test(args) -> int:
 
     root, cfg, reporter = _load(args)
     everything = find_challenges(root, cfg)
-    selected = _resolve_paths(root, cfg, args.paths, reporter)
+    if args.paths:
+        selected = _resolve_paths(root, cfg, args.paths, reporter)
+    else:
+        # No path: check what this branch changed, as CI will on push/PR.
+        selected = _changed_locally(root, cfg, reporter, everything, args.base)
+        if selected is None:
+            return _finish(reporter, [], root, "Test")
+        if not selected:
+            reporter.step("no challenge changed on this branch; name one to test it anyway: challenge-ci test <dir>")
     if not selected:
         return _finish(reporter, selected, root, "Test")
     if args.no_validate:
@@ -178,7 +221,23 @@ def cmd_test(args) -> int:
     for ch, res in rows:
         table.append(f"| `{ch.rel}` | " + " | ".join(_cell(res.get(k, "–")) for k in ("validate", "build", "deploy", "solve")) + " |")
     reporter.summary("### Challenge checks\n" + "\n".join(table))
+    if not reporter.github:
+        _print_table(rows)
     return _finish(reporter, selected, root, "Test")
+
+
+def _print_table(rows) -> None:
+    cols = ("validate", "build", "deploy", "solve")
+    width = max([len("challenge")] + [len(ch.rel) for ch, _ in rows])
+    mark = {"passed": "ok", "failed": "FAILED"}
+    lines = ["", f"{'challenge':<{width}}  " + "  ".join(f"{c:<10}" for c in cols)]
+    for ch, res in rows:
+        cells = []
+        for c in cols:
+            v = res.get(c, "-")
+            cells.append(f"{(mark.get(v) or v.split(' (')[0]):<10}")
+        lines.append(f"{ch.rel:<{width}}  " + "  ".join(cells))
+    print("\n".join(lines), file=sys.stderr)
 
 
 def _cell(v: str) -> str:
@@ -221,11 +280,15 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("validate", help="static checks only, no Docker")
     common(p)
     p.add_argument("paths", nargs="*", help="challenge directories (default: every challenge)")
+    p.add_argument("--changed", action="store_true", help="only the challenges changed on this branch (incl. uncommitted files)")
+    p.add_argument("--base", help="branch to compare with for --changed (default: upstream/main, else origin/main)")
     p.set_defaults(func=cmd_validate)
 
     p = sub.add_parser("test", help="validate, build, deploy, check ports and run the solver")
     common(p)
-    p.add_argument("paths", nargs="+", help="challenge directories")
+    p.add_argument("paths", nargs="*",
+                   help="challenge directories (default: the challenges changed on this branch, incl. uncommitted files)")
+    p.add_argument("--base", help="branch to compare with when no path is given (default: upstream/main, else origin/main)")
     p.add_argument("--stages", default="build,deploy,solve", help="comma-separated subset of build,deploy,solve")
     p.add_argument("--keep", action="store_true", help="leave the deployment running afterwards (for debugging)")
     p.add_argument("--no-validate", action="store_true", help=argparse.SUPPRESS)
