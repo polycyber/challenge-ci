@@ -11,6 +11,12 @@ on:
   # Pushes to the main repository itself are skipped below: they come from
   # pull requests that were already checked.
   push:
+  # Daily trigger for the periodic full re-check: challenge-ci only runs it
+  # every `scheduled_rerun_days` days (.challenge-ci.yml, default 7; 0 = never),
+  # so base images that changed upstream or dead links are caught before the
+  # event. Scheduled runs happen only in the main repository, not in forks.
+  schedule:
+    - cron: "17 5 * * *"
   # Maintainers: re-check everything, or some challenges, by hand.
   workflow_dispatch:
     inputs:
@@ -31,3 +37,4 @@ jobs:
     uses: polycyber/challenge-ci/.github/workflows/challenge-ci.yml@v1
     with:
       challenges: ${{ inputs.challenges || '' }}
+      # galvanize-version: 0.7.4    # usually set in .challenge-ci.yml (galvanize_version) instead

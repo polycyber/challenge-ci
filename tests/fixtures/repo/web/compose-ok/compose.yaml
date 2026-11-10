@@ -3,6 +3,8 @@ services:
     build: ./front
     image: fixture-compose-ok-front
     depends_on: [back]
+    # Galvanize adds the Traefik network; keep the default one to reach `back`.
+    networks: [default]
   back:
     build: ./back
     image: fixture-compose-ok-back

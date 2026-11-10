@@ -1,0 +1,29 @@
+# Keeps the pipeline's own dependencies current. Pull requests run the
+# self-test workflow; merge them like any change, then release (README).
+version: 2
+updates:
+  # Actions are pinned to commit SHAs (with the version in a comment);
+  # Dependabot updates both.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  # PyYAML (pyproject.toml) and the default solver image's Python libraries.
+  - package-ecosystem: pip
+    directories: [/, /challenge_ci/solver]
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+  # Base images of the solver image and of the container mode.
+  - package-ecosystem: docker
+    directories: [/, /challenge_ci/solver]
+    schedule:
+      interval: weekly
+# Not covered: the default Galvanize version (galvanize_version in
+# challenge_ci/config.py) and Traefik image, bumped by hand after a full
+# self-test, because a new Galvanize can change what passes.

@@ -303,3 +303,88 @@ def test_hints_use_the_repository_flag_format(tmp_path):
     yml = "name: x\nauthor: x\ncategory: Misc\ndescription: x\nvalue: 1\ntype: standard\n"
     (d,) = [d for d in _validate(tmp_path, yml, "flag_format: '^24hCTF\\{.+\\}$'\nrequired_tags: null\n") if d.code == "E-NO-FLAG"]
     assert "24hCTF{...}" in d.hint and "polycyber" not in d.hint
+
+
+def _gh_reporter(tmp_path, monkeypatch, n_files, per_file):
+    from challenge_ci.report import Reporter
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    r = Reporter.auto(tmp_path)
+    for i in range(n_files):
+        for j in range(per_file):
+            r.error("E-TYPE", f"problem {j}", file=tmp_path / f"c{i}" / "challenge.yml", line=j + 1, challenge=f"c{i}")
+    return r
+
+
+def test_annotations_individual_under_the_limit(tmp_path, monkeypatch, capsys):
+    r = _gh_reporter(tmp_path, monkeypatch, 3, 2)
+    capsys.readouterr()
+    r.flush_annotations()
+    out = [l for l in capsys.readouterr().out.splitlines() if l.startswith("::error")]
+    assert len(out) == 6
+
+
+def test_annotations_grouped_over_the_limit(tmp_path, monkeypatch, capsys):
+    r = _gh_reporter(tmp_path, monkeypatch, 4, 5)       # 20 errors in 4 files -> 4 grouped annotations
+    capsys.readouterr()
+    r.flush_annotations()
+    out = [l for l in capsys.readouterr().out.splitlines() if l.startswith("::error")]
+    assert len(out) == 4 and all("5 error(s)" in l for l in out)
+
+
+def test_annotations_overflow_note(tmp_path, monkeypatch, capsys):
+    r = _gh_reporter(tmp_path, monkeypatch, 25, 1)       # 25 files -> 9 + 1 overflow note
+    capsys.readouterr()
+    r.flush_annotations()
+    out = [l for l in capsys.readouterr().out.splitlines() if l.startswith("::error")]
+    assert len(out) == 10 and "16 more error(s)" in out[-1]
+
+
+def test_network_errors_are_retried(monkeypatch):
+    from challenge_ci import runtime
+    calls = []
+    outputs = iter([runtime.RunResult(1, "Error: toomanyrequests: rate limit"), runtime.RunResult(0, "ok")])
+    monkeypatch.setattr(runtime, "run", lambda cmd, **kw: calls.append(cmd) or next(outputs))
+    monkeypatch.setattr(runtime.time, "sleep", lambda s: None)
+    notes = []
+    assert runtime.run_net(["docker", "pull", "x"], on_retry=notes.append).returncode == 0
+    assert len(calls) == 2 and "toomanyrequests" in notes[0]
+
+
+def test_challenge_errors_are_not_retried(monkeypatch):
+    from challenge_ci import runtime
+    calls = []
+    monkeypatch.setattr(runtime, "run", lambda cmd, **kw: calls.append(cmd) or runtime.RunResult(1, "COPY failed: file not found"))
+    assert runtime.run_net(["docker", "build", "."]).returncode == 1 and len(calls) == 1
+
+
+@pytest.mark.parametrize("days,today,due,left", [
+    (7, 7 * 2900, True, 7), (7, 7 * 2900 + 1, False, 6), (7, 7 * 2900 + 6, False, 1),
+    (1, 12345, True, 1), (0, 12345, False, 0), (None, 12345, False, 0),
+])
+def test_schedule_due(days, today, due, left):
+    from challenge_ci.cli import schedule_due
+    assert schedule_due(days, today) == (due, left)
+
+
+def test_scheduled_run_not_due_is_green_and_empty(tmp_path, monkeypatch, capsys):
+    from challenge_ci import cli
+    (tmp_path / ".challenge-ci.yml").write_text("scheduled_rerun_days: 0\n")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert cli.main(["plan", "--repo", str(tmp_path)]) == 0
+    assert '{"include": []}' in capsys.readouterr().out
+
+
+def test_install_hook(tmp_path):
+    import subprocess
+    from challenge_ci.cli import main
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert main(["install-hook", "--repo", str(tmp_path)]) == 0
+    hook = tmp_path / ".git" / "hooks" / "pre-commit"
+    assert "challenge-ci validate --changed" in hook.read_text() and hook.stat().st_mode & 0o111
+    assert main(["install-hook", "--repo", str(tmp_path)]) == 0           # ours: replaced quietly
+    hook.write_text("#!/bin/sh\necho mine\n")
+    assert main(["install-hook", "--repo", str(tmp_path)]) == 1           # someone else's: refused
+    assert main(["install-hook", "--repo", str(tmp_path), "--force"]) == 0
+    assert main(["install-hook", "--repo", str(tmp_path), "--pre-push"]) == 0
+    assert "exec challenge-ci test" in (tmp_path / ".git" / "hooks" / "pre-push").read_text()

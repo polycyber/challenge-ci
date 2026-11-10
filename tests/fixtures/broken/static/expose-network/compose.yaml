@@ -1,0 +1,5 @@
+services:
+  web:
+    image: fixture-expose-web:1
+  db:
+    image: fixture-expose-db:1

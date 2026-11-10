@@ -112,6 +112,17 @@ class Config:
     # Per-instance limits that raise a warning: memory ("256m"), cpu (cores,
     # e.g. 0.5), image_size ("1g", all images of the challenge), startup (seconds).
     budgets: dict[str, Any] = field(default_factory=dict)
+    # How challenges are deployed: "galvanize" runs the real Galvanize at
+    # galvanize_version (its own parser, playbooks and connection info, with
+    # Traefik in front, as during the event); "emulated" renders the compose
+    # project in Python (no Galvanize, no Traefik).
+    deploy_engine: str = "galvanize"
+    galvanize_version: str = "0.7.4"
+    galvanize_image: str = "ghcr.io/28pollux28/galvanize"
+    traefik_image: str = "traefik:v3.7"
+    # Scheduled runs (the caller workflow's daily cron) re-check every
+    # challenge once every this many days; 0 or null turns them off.
+    scheduled_rerun_days: int | None = 7
     # Per-challenge overrides, keyed by the challenge path relative to the
     # repository root (globs ok): {"web/catlab1": {"timeouts": {"startup": 180}, "skip": ["solve"]}}
     overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -165,10 +176,20 @@ def load(repo_root: Path, explicit: str | None = None) -> Config:
     candidates = [repo_root / explicit] if explicit else [repo_root / n for n in CONFIG_NAMES]
     for candidate in candidates:
         if candidate.is_file():
-            return _parse(candidate)
+            return _env_overrides(_parse(candidate))
     if explicit:
         raise ConfigError(f"config file {explicit} not found", repo_root / explicit)
-    return Config()
+    return _env_overrides(Config())
+
+
+def _env_overrides(cfg: Config) -> Config:
+    """Environment variables set by workflow inputs (or by hand) win over the file."""
+    import os
+    if os.environ.get("CHALLENGE_CI_GALVANIZE_VERSION"):
+        cfg.galvanize_version = os.environ["CHALLENGE_CI_GALVANIZE_VERSION"].lstrip("v")
+    if os.environ.get("CHALLENGE_CI_DEPLOY_ENGINE") in ("galvanize", "emulated"):
+        cfg.deploy_engine = os.environ["CHALLENGE_CI_DEPLOY_ENGINE"]
+    return cfg
 
 
 def _parse(path: Path) -> Config:
@@ -218,6 +239,14 @@ def _parse(path: Path) -> Config:
             raise ConfigError("expected_teams must be a whole number ≥ 1", path, line)
         elif key == "budgets":
             _check_budgets(value, path, loaded)
+        elif key == "deploy_engine" and value not in ("galvanize", "emulated"):
+            raise ConfigError("deploy_engine must be galvanize or emulated", path, line)
+        elif key in ("galvanize_version", "galvanize_image", "traefik_image") and (not isinstance(value, str) or not value.strip()):
+            raise ConfigError(f"{key} must be a non-empty string", path, line)
+        elif key == "galvanize_version" and value.startswith("v"):
+            raise ConfigError("galvanize_version is the image tag, without the v (e.g. 0.7.4)", path, line)
+        elif key == "scheduled_rerun_days" and value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+            raise ConfigError("scheduled_rerun_days must be a whole number of days (0 or null: never)", path, line)
         setattr(cfg, key, value)
     if cfg.extra_categories:
         if cfg.categories is None:

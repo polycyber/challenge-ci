@@ -1,0 +1,25 @@
+# Hooks for https://pre-commit.com. In a challenge repository's
+# .pre-commit-config.yaml:
+#   repos:
+#     - repo: https://github.com/polycyber/challenge-ci
+#       rev: v1
+#       hooks:
+#         - id: challenge-ci-validate          # every commit: static checks, no Docker
+#         - id: challenge-ci-test              # every push: build, deploy, solve (Docker)
+#           stages: [pre-push]
+- id: challenge-ci-validate
+  name: challenge-ci validate (changed challenges)
+  description: Static checks of the challenges changed on this branch, as CI runs them.
+  entry: challenge-ci validate --changed
+  language: python
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]
+- id: challenge-ci-test
+  name: challenge-ci test (changed challenges)
+  description: Build, deploy with Galvanize, check ports and run the solver of the changed challenges (needs Docker).
+  entry: challenge-ci test
+  language: python
+  pass_filenames: false
+  always_run: true
+  stages: [pre-push]

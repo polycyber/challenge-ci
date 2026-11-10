@@ -1,0 +1,13 @@
+name: Expose network
+author: ci
+category: web
+description: The exposed service would lose the network shared with its database.
+value: 1
+type: zync
+deploy_parameters:
+  expose:
+    - service: web
+      port: 80
+      type: http
+flags:
+  - ctf{expose_network}
