@@ -514,6 +514,11 @@ class Validator:
                     self._err(ch, "W-PORTS-IGNORED", f"deploy_parameters.{k} is ignored by the custom_compose playbook",
                               "deploy_parameters", k, level="warning",
                               hint="With custom_compose, images come from the compose file and players reach services through `expose`.")
+            if params.get("env"):
+                self._err(ch, "E-ENV-IGNORED", "deploy_parameters.env is ignored by the custom_compose playbook: "
+                          "the containers never receive these variables", "deploy_parameters", "env",
+                          hint="Set the variables in the compose definition, under the service's environment: "
+                               "(e.g. the FLAG). Galvanize only passes env to the tcp and http playbooks.")
 
     def _compose_rules(self, ch: Challenge, params: dict, compose: gz.ComposeSource) -> None:
         services = compose.data["services"]

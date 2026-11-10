@@ -218,7 +218,17 @@ class ChallengeRun:
         # Like challenges.sh: a challenge with a compose file is built with
         # docker compose build (which tags every build: service); otherwise
         # its Dockerfile is built with the deploy_parameters.image tag.
-        if compose is not None and compose.file is not None and gz.compose_build_targets(compose):
+        # Builds always come from the compose file on disk (like challenges.sh),
+        # even when Galvanize deploys an inline compose_definition.
+        build_compose = compose if compose is not None and compose.file is not None else None
+        if build_compose is None and compose is not None:
+            try:
+                build_compose = gz.resolve_compose(
+                    self.ch.dir, {k: v for k, v in self.params.items() if k != "compose_definition"})
+            except gz.GalvanizeError:
+                build_compose = None
+        if build_compose is not None and build_compose.file is not None and gz.compose_build_targets(build_compose):
+            compose = build_compose
             targets = gz.compose_build_targets(compose)
             override: dict[str, Any] = {"services": {}}
             for name, svc in targets.items():
@@ -415,6 +425,7 @@ class ChallengeRun:
                       hint="tcp: list published_ports; http: set http_port; custom_compose: add deploy_parameters.expose.")
             return True
         ok = True
+        failed_services: set[str] = set()
         deadline = time.time() + self.timeouts.startup
         for ep in dep.endpoints:
             c = containers.get(ep.service)
@@ -441,6 +452,7 @@ class ChallengeRun:
                              "from inside its own container", line=self.ch.line(*self._port_path(ep)), hint="Bind to 0.0.0.0 (all interfaces) instead of 127.0.0.1/localhost, "
                              "e.g. app.run(host=\"0.0.0.0\"), socat TCP-LISTEN:PORT,fork,reuseaddr, or `--bind 0.0.0.0`.")
                     ok = False
+                    failed_services.add(ep.service)
                     break
                 if time.time() > deadline:
                     other = sorted({f"{s[2]}/{s[1]}" for s in socks if not _loopback(s[0])})
@@ -452,6 +464,7 @@ class ChallengeRun:
                                   "Make the declared port match the one the server actually uses.",
                              details=self._logs(ep.service))
                     ok = False
+                    failed_services.add(ep.service)
                     break
                 time.sleep(2)
             # undeclared public listeners on endpoint services
@@ -461,7 +474,7 @@ class ChallengeRun:
             socks, _ = self._listening(c["Id"])
             declared = {(e.port, e.protocol) for e in dep.endpoints if e.service == name}
             extra = sorted({(s[1], s[2]) for s in socks if not _loopback(s[0]) and (s[1], s[2]) not in declared and s[2].startswith("tcp")})
-            if extra and name in {e.service for e in dep.endpoints}:
+            if extra and name in {e.service for e in dep.endpoints} and name not in failed_services:
                 self.note("N-PORT-UNDECLARED", f"service '{name}' also listens on {', '.join(f'{p[1]}/{p[0]}' for p in extra)}, "
                           "which players cannot reach", hint="Fine if internal; if players need it, declare it too.")
             # EXPOSE in the image vs declared
@@ -566,7 +579,9 @@ class ChallengeRun:
             ci = "\n".join(e["connection_info"] for e in endpoints)
             env.update({"CONNECTION_INFO": ci, "CHALLENGE_HOST": first["host"], "CHALLENGE_PORT": str(first["port"]),
                         "CHALLENGE_URL": first["url"], "CHALLENGE_ENDPOINTS": json.dumps(endpoints)})
-            args = ["--connection-info", ci]
+            # Positional HOST PORT, the convention existing solvers already use
+            # (`host = sys.argv[1] ... port = sys.argv[2]`).
+            args = [first["host"], str(first["port"])]
             if nets:
                 # The alias lets the challenge call the solver back (XSS bots,
                 # SSRF, reverse shells): the solver listens, the challenge
@@ -589,8 +604,7 @@ class ChallengeRun:
         last_reason = ""
         for attempt in range(1, attempts + 1):
             name = f"{self.project}-solver-{attempt}"
-            cmd = ["docker", "create", "--name", name, *net_args, "-w", f"/challenge/{rel_script.parent.as_posix()}",
-                   "-v", f"{work}:/challenge"]
+            cmd = ["docker", "create", "--name", name, *net_args, "-w", f"/challenge/{rel_script.parent.as_posix()}"]
             for k, v in env.items():
                 cmd += ["-e", f"{k}={v}"]
             quoted = " ".join(_shq(a) for a in entry + args)
@@ -598,6 +612,16 @@ class ChallengeRun:
             res = run(cmd, timeout=60)
             if res.returncode != 0:
                 self.err("E-SOLVER-START", "could not create the solver container", details=tail(res.output, 20))
+                return False
+            # Copy the challenge in rather than bind-mounting it: when
+            # challenge-ci itself runs in a container (local container mode,
+            # act, self-hosted runners), the Docker daemon cannot see this
+            # process's temporary directory. `work` is named "challenge", so
+            # copying it into / yields /challenge.
+            res = run(["docker", "cp", str(work), f"{name}:/"], timeout=300)
+            if res.returncode != 0:
+                self.err("E-SOLVER-START", "could not copy the challenge into the solver container", details=tail(res.output, 20))
+                run(["docker", "rm", "-f", name], timeout=30)
                 return False
             for n in getattr(self, "_extra_solver_nets", []):
                 run(["docker", "network", "connect", "--alias", "solver", n, name], timeout=30)
@@ -797,6 +821,11 @@ def _solver_exit_hint(output: str) -> str:
                 "CHALLENGE_URL) instead of a hard-coded localhost/IP; see the solver spec.")
     if "no such file or directory" in low:
         return "The solver opened a file that does not exist. Its working directory is the solver's own folder; the challenge is at $CHALLENGE_DIR."
-    if "unrecognized arguments: --connection-info" in low:
-        return "The solver uses argparse and rejects --connection-info. Accept it (parser.add_argument('--connection-info')) or use parse_known_args()."
+    if "unrecognized arguments" in low or "the following arguments are required" in low:
+        return ("The solver's argparse setup does not match how CI calls it: `solve.py HOST PORT` for instanced "
+                "challenges, no arguments otherwise. Read the target from CHALLENGE_HOST/CHALLENGE_PORT, or accept "
+                "those two positional arguments.")
+    if "indexerror" in low and "argv" in low:
+        return ("The solver reads an argument CI does not pass. CI calls `solve.py HOST PORT` for instanced challenges "
+                "and `solve.py` without arguments otherwise; anything else must have a default.")
     return "Exit with code 0 once the flag is printed; the output is below."

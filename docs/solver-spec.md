@@ -46,11 +46,12 @@ the solver may write files.
 
 ## 2. Inputs
 
-The solver receives the target in environment variables, and also as a
-`--connection-info` argument (ctfcli's healthcheck convention). **A script that
-parses its arguments must accept `--connection-info`** (for argparse, add the
-option or use `parse_known_args()`); scripts that ignore `sys.argv` need
-nothing.
+The solver receives the target in environment variables and, for instanced
+challenges, as two positional arguments: `solve.py HOST PORT` (the first
+endpoint). This is the convention most existing solvers already follow
+(`host = sys.argv[1]`, `port = int(sys.argv[2])`). Challenges without an
+instance get no arguments. Any other argument the script reads must have a
+default.
 
 | Variable | Example | Notes |
 |---|---|---|
@@ -203,12 +204,12 @@ curl -fsS "$CHALLENGE_URL/flag"
 ## 6. Running it yourself
 
 ```sh
-pipx install git+https://github.com/polycyber/challenge-ci@v1
 challenge-ci test path/to/my-challenge          # build, deploy, check ports, solve
 challenge-ci test path/to/my-challenge --keep   # leave it running to poke at it
 ```
 
-This is exactly what CI runs.
+This is exactly what CI runs. See ["Check your challenge before pushing"](../README.md#check-your-challenge-before-pushing)
+for installing it (Python or Docker only).
 
 ## 7. Migrating an existing script
 

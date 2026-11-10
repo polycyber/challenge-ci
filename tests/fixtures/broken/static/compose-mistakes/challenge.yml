@@ -5,6 +5,8 @@ description: A compose file written for a single server, not for Galvanize.
 value: 1
 type: zync
 deploy_parameters:
+  env:
+    FLAG: ctf{x}
   expose:
     - service: wbe
       port: 80

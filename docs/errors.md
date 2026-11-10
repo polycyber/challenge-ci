@@ -31,6 +31,12 @@ missing or misnamed. Ignore it for files that are not challenges, or list them i
 ### E-NOT-A-CHALLENGE
 A path given on the command line holds no `challenge.yml`.
 
+### E-NO-BASE
+`challenge-ci test` without a path checks the challenges your branch changed, compared with the main
+repository. It found no `upstream/main` or `origin/main` to compare with (or the `--base` you gave does not
+exist). Add the main repository as a remote (`git remote add upstream <url> && git fetch upstream`), pass
+`--base <branch>`, or name the challenge directories to check.
+
 ### E-CONFIG
 `.challenge-ci.yml` is invalid. See [configuration.md](configuration.md).
 
@@ -171,6 +177,11 @@ it the deployment fails during the event.
 A fixed host port (`"8000:80"`): the second team's instance cannot start because the port is taken. Give
 only the container port; Galvanize picks a free host port. A warning only with `unique: true`.
 
+### E-ENV-IGNORED
+`deploy_parameters.env` on a `custom_compose` challenge. Galvanize's custom_compose playbook never reads
+it, so the containers run without those variables. A FLAG set there silently differs from the deployed one.
+Put the variables under the service's `environment:` in the compose definition.
+
 ### W-PORTS-IGNORED
 A field the chosen playbook ignores (e.g. `published_ports` with `http`).
 
@@ -297,7 +308,8 @@ See the [solver spec](solver-spec.md).
 ### E-SOLVER-FAILED
 The solver exited with a non-zero code. The hint covers the usual causes: a missing Python module (add a
 `requirements.txt` next to the solver), a hard-coded `localhost`/IP (read `CHALLENGE_HOST`/`CHALLENGE_PORT`/
-`CHALLENGE_URL`), a missing file, or argparse rejecting `--connection-info`.
+`CHALLENGE_URL`, or take `HOST PORT` arguments), a missing file, or an argument CI does not pass (CI calls
+`solve.py HOST PORT` for instanced challenges, `solve.py` otherwise).
 
 ### E-SOLVER-WRONG-FLAG
 The solver succeeded but stdout contains none of the flags in `challenge.yml`. The message says whether it
