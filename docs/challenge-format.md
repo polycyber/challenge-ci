@@ -12,7 +12,7 @@ CTFd plugin fields that ctfcli does not know go under `extra:`.
 |---|---|---|---|
 | `name` | yes | text | unique across the repository; no surrounding spaces |
 | `author` | yes | text | quote values starting with `!`, `&`, `*`, `@`, `` ` `` |
-| `category` | yes | text | one of `categories` when the repository lists them |
+| `category` | yes | text | exactly one of the accepted categories (default: AI, Cryptography, Forensic, Misc, Network, OSINT, Programming, Pwn, Radiofrequency, Reverse, Stegano, Video Games, Web; a repository can set its own) |
 | `description` | yes | text (Markdown) | not empty; use `description: \|-` for several lines |
 | `type` | yes | `standard`, `dynamic`, `zync` (repository may allow others) | |
 | `value` | yes (not for `dynamic`) | whole number ≥ 0 | not quoted |

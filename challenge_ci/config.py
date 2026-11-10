@@ -30,6 +30,16 @@ DEFAULT_IGNORE = [
 ]
 
 
+# Accepted categories when a repository sets none: the names used by the
+# released PolyPwn challenge repositories (2025 and 2026). A repository
+# replaces them with `categories:` in .challenge-ci.yml, or turns the check
+# off with `categories: null`.
+DEFAULT_CATEGORIES = [
+    "AI", "Cryptography", "Forensic", "Misc", "Network", "OSINT", "Programming",
+    "Pwn", "Radiofrequency", "Reverse", "Stegano", "Video Games", "Web",
+]
+
+
 @dataclass
 class Timeouts:
     build: int = 1200     # seconds for all image builds of one challenge
@@ -46,7 +56,7 @@ class Config:
     # start, case-insensitive). None disables the check.
     flag_format: str | None = None
     flag_format_level: str = "error"
-    categories: list[str] | None = None
+    categories: list[str] | None = field(default_factory=lambda: list(DEFAULT_CATEGORIES))
     allowed_types: list[str] = field(default_factory=lambda: ["standard", "dynamic", "zync"])
     playbooks: list[str] = field(default_factory=lambda: ["tcp", "http", "custom_compose"])
     # Challenge names that exist in CTFd but not in this repository (e.g. a
