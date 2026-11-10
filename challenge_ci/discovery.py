@@ -145,7 +145,8 @@ def changed_files(repo_root: Path, event_name: str, event: dict[str, Any], defau
     if not base:
         return None
     try:
-        out = _git(repo_root, "diff", "--name-only", "--no-renames", "--diff-filter=d", base, head)
+        # --relative: paths relative to repo_root (which may be a subdirectory of the checkout)
+        out = _git(repo_root, "diff", "--name-only", "--relative", "--no-renames", base, head)
     except subprocess.CalledProcessError:
         return None
     return [line for line in out.splitlines() if line.strip()]
@@ -171,7 +172,12 @@ def select(repo_root: Path, cfg: Config, all_challenges: list[Challenge], *,
     files = changed_files(repo_root, event_name, event, default_branch)
     if files is None:
         return Selection(all_challenges, "could not determine the changed files, checking every challenge", all_selected=True)
+    return select_files(repo_root, cfg, all_challenges, files)
 
+
+def select_files(repo_root: Path, cfg: Config, all_challenges: list[Challenge], files: list[str],
+                 since: str = "") -> Selection:
+    """The challenges owning the given changed files (paths relative to repo_root)."""
     by_dir = {c.rel: c for c in all_challenges}
     picked: dict[str, Challenge] = {}
     orphans: list[str] = []
@@ -191,6 +197,8 @@ def select(repo_root: Path, cfg: Config, all_challenges: list[Challenge], *,
             owner = by_dir["."]
         if owner:
             picked[owner.rel] = owner
+        elif not (repo_root / f).exists():
+            continue  # deleted together with its challenge
         elif not cfg.is_ignored(f) and len(parts) >= 3 and _under_root(f, cfg):
             # Something like category/new-chall/Dockerfile with no challenge.yml next to it.
             orphans.append(f)
@@ -198,8 +206,44 @@ def select(repo_root: Path, cfg: Config, all_challenges: list[Challenge], *,
     if config_changed:
         return Selection(all_challenges, "the CI config file changed, checking every challenge", orphans, all_selected=True)
     chosen = [by_dir[k] for k in sorted(picked)]
-    reason = f"{len(files)} changed file(s) touch {len(chosen)} challenge(s)"
+    reason = f"{len(files)} changed file(s){' ' + since if since else ''} touch {len(chosen)} challenge(s)"
     return Selection(chosen, reason, orphans)
+
+
+# ── local change detection (authors, before pushing) ─────────────────────────
+
+class BaseNotFound(Exception):
+    pass
+
+
+def default_base(repo_root: Path) -> str:
+    """upstream/<default> when the CONTRIBUTING setup is used (fork + upstream remote), else origin/<default>."""
+    for remote in ("upstream", "origin"):
+        try:
+            head = _git(repo_root, "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD").strip()
+            return head
+        except subprocess.CalledProcessError:
+            pass
+        for branch in ("main", "master"):
+            try:
+                _git(repo_root, "rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{branch}")
+                return f"{remote}/{branch}"
+            except subprocess.CalledProcessError:
+                continue
+    raise BaseNotFound("no upstream/main or origin/main to compare with")
+
+
+def local_changed_files(repo_root: Path, base: str) -> list[str]:
+    """Files changed since the branch left `base`: commits, staged and unstaged edits, untracked files."""
+    try:
+        merge_base = _git(repo_root, "merge-base", base, "HEAD").strip()
+    except subprocess.CalledProcessError as exc:
+        raise BaseNotFound(f"'{base}' is not a known branch or commit") from exc
+    files: list[str] = []
+    for args in (("diff", "--name-only", "--relative", "--no-renames", merge_base),
+                 ("ls-files", "--others", "--exclude-standard")):
+        files += [line for line in _git(repo_root, *args).splitlines() if line.strip()]
+    return list(dict.fromkeys(files))
 
 
 def _under_root(path: str, cfg: Config) -> bool:
