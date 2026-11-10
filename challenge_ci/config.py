@@ -57,6 +57,8 @@ class Config:
     flag_format: str | None = None
     flag_format_level: str = "error"
     categories: list[str] | None = field(default_factory=lambda: list(DEFAULT_CATEGORIES))
+    # Added to `categories` (the default list, or the repository's own).
+    extra_categories: list[str] = field(default_factory=list)
     allowed_types: list[str] = field(default_factory=lambda: ["standard", "dynamic", "zync"])
     playbooks: list[str] = field(default_factory=lambda: ["tcp", "http", "custom_compose"])
     # Challenge names that exist in CTFd but not in this repository (e.g. a
@@ -116,7 +118,7 @@ class ConfigError(Exception):
         self.line = line
 
 
-_LIST_KEYS = {"ignore", "categories", "allowed_types", "playbooks", "external_requirements",
+_LIST_KEYS = {"ignore", "categories", "extra_categories", "allowed_types", "playbooks", "external_requirements",
               "required_files", "solution_dirs"}
 
 
@@ -169,7 +171,39 @@ def _parse(path: Path) -> Config:
                 re.compile(value)
             except re.error as exc:
                 raise ConfigError(f"flag_format is not a valid regex: {exc}", path, line) from exc
-        elif key == "overrides" and not isinstance(value, dict):
-            raise ConfigError("'overrides' must map challenge paths to settings", path, line)
+        elif key == "overrides":
+            _check_overrides(value, path, loaded)
         setattr(cfg, key, value)
+    if cfg.extra_categories:
+        if cfg.categories is None:
+            raise ConfigError("extra_categories has no effect with `categories: null` (the category check is off)",
+                              path, loaded.line("extra_categories"))
+        cfg.categories = list(dict.fromkeys(cfg.categories + cfg.extra_categories))
     return cfg
+
+
+_OVERRIDE_KEYS = {"timeouts", "skip", "solve_attempts"}
+_STAGES = {"build", "deploy", "solve"}
+
+
+def _check_overrides(value: Any, path: Path, loaded) -> None:
+    if not isinstance(value, dict):
+        raise ConfigError("'overrides' must map challenge paths to settings", path, loaded.line("overrides"))
+    for pattern, settings in value.items():
+        line = loaded.line("overrides", pattern)
+        if not isinstance(settings, dict):
+            raise ConfigError(f"overrides.{pattern} must be a mapping of settings", path, line)
+        unknown = set(settings) - _OVERRIDE_KEYS
+        if unknown:
+            raise ConfigError(f"overrides.{pattern}: unknown setting(s) {', '.join(sorted(map(str, unknown)))} "
+                              f"(per-challenge settings: {', '.join(sorted(_OVERRIDE_KEYS))})", path, line)
+        skip = settings.get("skip") or []
+        if not isinstance(skip, list) or set(skip) - _STAGES:
+            raise ConfigError(f"overrides.{pattern}.skip must be a list of build, deploy, solve", path, line)
+        for k, v in (settings.get("timeouts") or {}).items():
+            if k not in ("build", "startup", "solve") or not isinstance(v, int) or v <= 0:
+                raise ConfigError(f"overrides.{pattern}.timeouts.{k}: expected build/startup/solve with a positive integer",
+                                  path, line)
+        sa = settings.get("solve_attempts")
+        if sa is not None and (not isinstance(sa, int) or sa < 1):
+            raise ConfigError(f"overrides.{pattern}.solve_attempts must be a whole number ≥ 1", path, line)

@@ -29,7 +29,8 @@ ERROR E-PORT-LOOPBACK [web/notes] web/notes/challenge.yml:10
 Nothing in the pipeline is specific to a challenge or an event: per-repository
 settings (flag format, categories, production resource limits, timeouts...)
 live in an optional [`.challenge-ci.yml`](docs/configuration.md) in each
-challenge repository.
+challenge repository; [its recipes](docs/configuration.md#recipes) cover the
+common changes, such as adding a category to the default list.
 
 ## Using it in a challenge repository
 
@@ -119,7 +120,9 @@ same messages CI would show.
 
 * [challenge.yml format](docs/challenge-format.md): fields, playbooks, how CI builds and deploys
 * [Solver specification](docs/solver-spec.md)
-* [Configuration](docs/configuration.md): `.challenge-ci.yml` and workflow inputs
+* [Configuration and customisation](docs/configuration.md): `.challenge-ci.yml` settings (which extend or replace
+  their defaults), per-challenge overrides, recipes (add or replace categories, other challenge types, flag
+  format, production limits, slow or skipped challenges), workflow inputs
 * [Error reference](docs/errors.md)
 
 ## Developing challenge-ci
