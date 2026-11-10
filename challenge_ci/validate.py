@@ -574,6 +574,14 @@ class Validator:
                 self._err(ch, "E-EXPOSE", f"expose references service '{exp.service}', which is not in {compose.origin}",
                           "deploy_parameters", "expose", hint=(f"Did you mean '{sug}'? " if sug else "") +
                           f"Services: {', '.join(services)}")
+        for exp in exposures:
+            svc = services.get(exp.service)
+            if exp.type == "http" and isinstance(svc, dict) and "networks" not in svc and len(services) > 1:
+                cerr("W-EXPOSE-DEFAULT-NETWORK", f"service '{exp.service}' is exposed over http but declares no networks: "
+                     "Galvanize attaches it to the Traefik network only, so it loses the default network and cannot "
+                     "reach the other services of the challenge", "services", exp.service,
+                     level="warning", hint=f"Declare it explicitly so it keeps both:\n  {exp.service}:\n    networks: [default]\n"
+                     "(Galvanize adds the Traefik network next to it.)")
         if not exposures:
             self._err(ch, "W-NO-EXPOSE", "no `expose` entry: Galvanize will not route any service to players",
                       "deploy_parameters", level="warning",

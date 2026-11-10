@@ -50,6 +50,46 @@ def run(cmd: list[str], *, timeout: int | None = None, cwd: Path | None = None, 
         return RunResult(124, out + err, timed_out=True)
 
 
+# Failures caused by the network or a registry, not by the challenge: retried.
+_NETWORK_ERROR = re.compile(
+    r"TLS handshake timeout|i/o timeout|connection reset by peer|connection refused.*registry|"
+    r"Temporary failure in name resolution|no such host|net/http: request canceled|"
+    r"toomanyrequests|429 Too Many Requests|unexpected EOF|502 Bad Gateway|503 Service Unavailable|"
+    r"504 Gateway Time-?out|server misbehaving|context deadline exceeded|failed to do request",
+    re.IGNORECASE)
+NETWORK_RETRIES = int(os.environ.get("CHALLENGE_CI_NETWORK_RETRIES", "2"))
+
+
+def run_net(cmd: list[str], *, retries: int | None = None, on_retry=None, **kw) -> RunResult:
+    """run(), retried with a back-off when the failure looks like a network/registry problem."""
+    attempts = 1 + (NETWORK_RETRIES if retries is None else retries)
+    for attempt in range(1, attempts + 1):
+        res = run(cmd, **kw)
+        if res.returncode == 0 or res.timed_out or not _NETWORK_ERROR.search(res.output) or attempt == attempts:
+            return res
+        wait = 10 * attempt
+        if on_retry:
+            on_retry(f"network problem ({_NETWORK_ERROR.search(res.output).group(0)}), retrying in {wait}s "
+                     f"(attempt {attempt + 1}/{attempts})")
+        time.sleep(wait)
+    return res
+
+
+def build_cache_args(scope: str) -> tuple[str, str] | None:
+    """(--cache-from, --cache-to) values for CHALLENGE_CI_BUILD_CACHE, or None when caching is off.
+
+    gha          GitHub Actions cache (the workflow exposes its runtime token);
+    local:<dir>  a directory, e.g. for a self-hosted runner or local runs.
+    """
+    spec = os.environ.get("CHALLENGE_CI_BUILD_CACHE", "").strip()
+    if spec == "gha":
+        return f"type=gha,scope={scope}", f"type=gha,mode=max,scope={scope}"
+    if spec.startswith("local:"):
+        d = Path(spec[6:]).expanduser() / scope
+        return f"type=local,src={d}", f"type=local,dest={d},mode=max"
+    return None
+
+
 def tail(text: str, n: int = TAIL) -> str:
     lines = text.rstrip().splitlines()
     if len(lines) <= n:
@@ -127,6 +167,9 @@ class ChallengeRun:
     results: dict[str, str] = field(default_factory=dict)   # stage -> passed|failed|skipped (reason)
     second_projects: list = field(default_factory=list)
     footprint: dict[str, Any] | None = None
+    genv: Any = None              # GalvanizeEnv when deploy_engine is galvanize
+    gdeployed: Any = None
+    compose_file: Any = None
     startup_seconds: float = 0.0
 
     def __post_init__(self) -> None:
@@ -244,6 +287,11 @@ class ChallengeRun:
                     tag = gz.injected_tag(self.ch.dir, name)
                     self.tag_injections[name] = tag
                     override["services"][name] = {"image": tag}
+                cache = build_cache_args(self._cache_scope(name))
+                if cache:
+                    build = svc["build"] if isinstance(svc["build"], dict) else {"context": svc["build"]}
+                    override["services"].setdefault(name, {})["build"] = {
+                        **build, "cache_from": [cache[0]], "cache_to": [cache[1]]}
             files = ["-f", str(compose.file)]
             if override["services"]:
                 ov = self.workdir / "build-tags.yml"
@@ -252,7 +300,10 @@ class ChallengeRun:
             cmd = ["docker", "compose", "--project-directory", str(self.ch.dir), *files, "-p", self.project,
                    "build", "--pull"]
             self.r.ok(f"building {len(targets)} compose service(s) from {compose.file.name}: {', '.join(targets)}")
-            res = run(cmd, timeout=self.timeouts.build, env={"BUILDKIT_PROGRESS": "plain", "COMPOSE_PROGRESS": "plain"})
+            env = {"BUILDKIT_PROGRESS": "plain", "COMPOSE_PROGRESS": "plain"}
+            if os.environ.get("CHALLENGE_CI_BUILDER"):
+                env["BUILDX_BUILDER"] = os.environ["CHALLENGE_CI_BUILDER"]
+            res = run_net(cmd, timeout=self.timeouts.build, env=env, on_retry=self.r.step)
             if res.timed_out:
                 self.err("E-BUILD-TIMEOUT", f"docker compose build did not finish within {self.timeouts.build}s",
                          hint="Make the build faster (smaller base image, fewer layers) or raise timeouts.build for this challenge.",
@@ -271,8 +322,15 @@ class ChallengeRun:
             image = self.params.get("image")
             if dockerfile is not None and playbook in ("tcp", "http") and isinstance(image, str):
                 self.r.ok(f"building {dockerfile.name} as {image}")
-                res = run(["docker", "build", "--pull", "-t", image, "-f", str(dockerfile), str(self.ch.dir)],
-                          timeout=self.timeouts.build, env={"BUILDKIT_PROGRESS": "plain", "DOCKER_BUILDKIT": "1"})
+                cache = build_cache_args(self._cache_scope("image"))
+                if cache:
+                    builder = ["--builder", os.environ["CHALLENGE_CI_BUILDER"]] if os.environ.get("CHALLENGE_CI_BUILDER") else []
+                    cmd = ["docker", "buildx", "build", *builder, "--load", "--pull", "--cache-from", cache[0],
+                           "--cache-to", cache[1], "-t", image, "-f", str(dockerfile), str(self.ch.dir)]
+                else:
+                    cmd = ["docker", "build", "--pull", "-t", image, "-f", str(dockerfile), str(self.ch.dir)]
+                res = run_net(cmd, on_retry=self.r.step, timeout=self.timeouts.build,
+                              env={"BUILDKIT_PROGRESS": "plain", "DOCKER_BUILDKIT": "1"})
                 if res.timed_out:
                     self.err("E-BUILD-TIMEOUT", f"docker build did not finish within {self.timeouts.build}s",
                              hint="Make the build faster or raise timeouts.build for this challenge.", details=tail(res.output))
@@ -294,6 +352,10 @@ class ChallengeRun:
         self.r.ok("build passed")
         return True
 
+    def _cache_scope(self, part: str) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "-", self.ch.rel.lower()).strip("-") or "challenge"
+        return f"{slug}-{part}"
+
     # ── deploy ────────────────────────────────────────────────────────────
     def deploy(self) -> bool:
         limits = dict(self.cfg.default_resource_limits or {})
@@ -312,7 +374,7 @@ class ChallengeRun:
         for service, image in dep.images.items():
             if image_exists(image):
                 continue
-            res = run(["docker", "pull", image], timeout=600)
+            res = run_net(["docker", "pull", image], timeout=600, on_retry=self.r.step)
             if res.returncode == 0:
                 self.note("N-IMAGE-PULLED", f"service '{service}' uses image '{image}', which is not built from this challenge; "
                           "it was pulled from its registry")
@@ -330,6 +392,9 @@ class ChallengeRun:
                           "The deploy tooling builds images on the event's Docker host; nothing is pulled from a private registry.",
                      details=tail(res.output, 10))
             return False
+
+        if self.cfg.deploy_engine == "galvanize":
+            return self._deploy_galvanize()
 
         # External networks (other than Traefik's, which Galvanize manages)
         # would have to pre-exist on the Docker host: create them for CI.
@@ -363,8 +428,180 @@ class ChallengeRun:
         self.r.ok("deploy passed")
         return True
 
+    # ── deployment by the real Galvanize ──────────────────────────────────
+    def _deploy_galvanize(self) -> bool:
+        from .galvanize_engine import GalvanizeEnv, GalvanizeEnvError
+        ver = self.cfg.galvanize_version
+        self.genv = GalvanizeEnv(self.cfg, self.workdir, run, run_net, step=self.r.step)
+        try:
+            self.genv.start([self.ch], self.root)
+            indexed, skipped = self.genv.reload()
+        except GalvanizeEnvError as e:
+            self.err("E-GALVANIZE-ENV", f"could not run Galvanize {ver}: {e.message}",
+                     hint="A CI infrastructure problem, not your challenge: re-run the job. If it persists, check "
+                          "galvanize_version / galvanize_image in .challenge-ci.yml.", details=tail(e.details, 40))
+            return False
+        for path, reason in skipped:
+            self.err("E-GALVANIZE-SKIPPED", f"Galvanize {ver} refuses this challenge: {reason}",
+                     hint="This is Galvanize's own parser, the one the event runs: the challenge would not exist for "
+                          "players. Fix challenge.yml or the compose file as the reason says.")
+            return False
+        if indexed == 0:
+            self.err("E-GALVANIZE-SKIPPED", f"Galvanize {ver} did not index this challenge",
+                     hint="Galvanize only indexes `type: zync` challenges with a name, category and type.")
+            return False
+        self.r.ok(f"Galvanize {ver} indexed the challenge")
+        d = self.genv.deploy(self.ch, "ci-team-1", timeout=self.timeouts.startup + 300)
+        if d.status != "running":
+            logs = self.genv.logs(200)
+            start = re.search(r"unable to start container process: ([^\"\\\n]*)", d.error + "\n" + logs)
+            if start:
+                self.err("E-CONTAINER-START", f"a container cannot start: {start.group(1).strip()}",
+                         hint=_start_hint(start.group(1)), details=tail(logs, 60))
+                return False
+            self.err("E-GALVANIZE-DEPLOY", f"Galvanize {ver} could not deploy the challenge (status: {d.status or 'none'})"
+                     + (f": {d.error}" if d.error else ""),
+                     hint=_deploy_hint(d.error + "\n" + logs) + " (Galvanize ran its own playbook as during the event; "
+                          "its Ansible output is below.)",
+                     details=tail(logs, 80))
+            return False
+        self.gdeployed = d
+        self.project, self.compose_file = d.project, None
+        self.r.ok(f"Galvanize deployed it in {d.seconds:.0f}s; players get: {d.connection_info.strip() or '(no connection info)'}")
+        started = time.time() - d.seconds
+        if not self._wait_running() or not self._check_ports() or not self._check_player_access(d):
+            return False
+        self.startup_seconds = time.time() - started
+        self.r.ok(f"ready in {self.startup_seconds:.0f}s")
+        self._footprint()
+        if not self._second_instance_galvanize():
+            self.results["isolation"] = "failed"
+            return False
+        if not self._restart():
+            self.results["restart"] = "failed"
+            return False
+        if not self._check_player_access(d, quiet=True):
+            self.results["restart"] = "failed"
+            return False
+        self.r.ok("deploy passed")
+        return True
+
+    def _player_net_args(self, endpoints) -> list[str]:
+        from .galvanize_engine import INSTANCER_HOST
+        args = ["--network", self.genv.network, "--add-host", f"{INSTANCER_HOST}:host-gateway"]
+        tip = self.genv.traefik_ip()
+        for ep in endpoints:
+            if ep.scheme == "http" and tip:
+                args += ["--add-host", f"{ep.host}:{tip}"]
+        return args
+
+    def _check_player_access(self, d, quiet: bool = False) -> bool:
+        """Connect the way a player does: through Traefik for websites, to the published port otherwise."""
+        from .galvanize_engine import parse_connection_info
+        endpoints = parse_connection_info(d.connection_info)
+        if not endpoints:
+            self.err("E-NO-CONNECTION-INFO", "Galvanize gives players no way to connect to this challenge",
+                     hint="tcp: list published_ports; http: the web service must be reachable; custom_compose: add "
+                          "deploy_parameters.expose for the player-facing services.")
+            return False
+        probe = (
+            "import socket,sys\n"
+            "kind,host,port=sys.argv[1],sys.argv[2],int(sys.argv[3])\n"
+            "s=socket.create_connection((host,port),timeout=10)\n"
+            "if kind=='http':\n"
+            "  s.sendall(('GET / HTTP/1.0\\r\\nHost: %s\\r\\n\\r\\n'%host).encode())\n"
+            "  d=b''\n"
+            "  while len(d)<4096:\n"
+            "    c=s.recv(4096)\n"
+            "    if not c: break\n"
+            "    d+=c\n"
+            "  print(d.decode(errors='replace')[:400])\n"
+            "else:\n"
+            "  print('connected')\n"
+        )
+        args = self._player_net_args(endpoints)
+        for ep in endpoints:
+            res = run(["docker", "run", "--rm", *args, self._helper_image(), "python3", "-c", probe,
+                       ep.scheme if ep.scheme == "http" else "tcp", ep.host, str(ep.port)], timeout=90)
+            out = res.output.strip()
+            if res.returncode != 0:
+                self.err("E-PLAYER-UNREACHABLE", f"players could not connect to {ep.connection_info}",
+                         hint="The service listens inside its container but is not reachable the way Galvanize "
+                              "publishes it. Check that the port in challenge.yml is the one the service uses.",
+                         details=tail(out, 20))
+                return False
+            if ep.scheme == "http":
+                first = out.splitlines()[0] if out else ""
+                if " 404 " in first and "404 page not found" in out:
+                    self.err("E-ROUTING", f"Traefik has no route to {ep.connection_info} (404 from Traefik itself)",
+                             hint="The website is not attached to Traefik: for custom_compose, list the service in "
+                                  "deploy_parameters.expose with type http; do not override its networks.")
+                    return False
+                if " 502 " in first or " 504 " in first:
+                    self.err("E-ROUTING", f"Traefik cannot reach the website behind {ep.connection_info} ({first.strip()})",
+                             hint="Traefik forwards to the declared port (http_port, default 80, or expose.port) but "
+                                  "nothing answers there. Make it the port the web server listens on.")
+                    return False
+                if not quiet:
+                    self.r.ok(f"players reach {ep.url} through Traefik: {first.strip()}")
+            elif not quiet:
+                self.r.ok(f"players reach {ep.connection_info}")
+        return True
+
+    def _second_instance_galvanize(self) -> bool:
+        if "isolation" not in self.stages:
+            self.results["isolation"] = "skipped"
+            return True
+        if self.params.get("unique"):
+            self.results["isolation"] = "n/a (unique)"
+            return True
+        self.r.step(f"[{self.ch.label}] isolation: Galvanize deploys it for a second team next to the first")
+        main_project = self.project
+        d2 = self.genv.deploy(self.ch, "ci-team-2", timeout=self.timeouts.startup + 300)
+        self._context = "second instance (another team's, running next to the first)"
+        try:
+            if d2.status != "running":
+                self.err("E-GALVANIZE-DEPLOY", f"Galvanize could not deploy it for a second team (status: {d2.status or 'none'})"
+                         + (f": {d2.error}" if d2.error else ""), details=tail(self.genv.logs(120), 80))
+                ok = False
+            else:
+                self.project = d2.project
+                ok = self._wait_running() and self._check_ports() and self._check_player_access(d2, quiet=True)
+                if ok:
+                    self.project = main_project
+                    self._context = "first instance, after a second one started next to it"
+                    ok = self._wait_running() and self._check_ports() and self._check_player_access(self.gdeployed, quiet=True)
+        finally:
+            self.project = main_project
+            self._context = ""
+            if d2.status:
+                self.genv.terminate(d2)
+        if ok:
+            self.results["isolation"] = "passed"
+            self.r.ok("two teams' instances run side by side")
+        else:
+            self.err("E-ISOLATION", "the challenge cannot run once per team: a second instance next to the first fails "
+                     "(see the error above)",
+                     hint="Galvanize starts one copy of the project per team on the same Docker host. Look for state "
+                          "shared between copies: volumes or networks with a fixed `name:` or `external: true`, fixed "
+                          "host paths, or anything else global on the host. If one shared instance is intended, set "
+                          "deploy_parameters.unique: true.")
+        return ok
+
+    def _helper_image(self) -> str:
+        """Image for probes: the solver image (already needed, on ghcr) unless CHALLENGE_CI_HELPER_IMAGE is set."""
+        if os.environ.get("CHALLENGE_CI_HELPER_IMAGE"):
+            return os.environ["CHALLENGE_CI_HELPER_IMAGE"]
+        if not getattr(self, "_helper", None):
+            image = self.cfg.solver_image or SOLVER_IMAGE_DEFAULT
+            if not image_exists(image) and run_net(["docker", "pull", "-q", image], timeout=600).returncode != 0:
+                run(["docker", "build", "-q", "-t", image, str(SOLVER_DOCKERFILE.parent)], timeout=1200)
+            self._helper = image
+        return self._helper
+
     def _up(self) -> bool:
-        res = run(self._compose("up", "-d", "--no-build", "--pull", "missing", "--quiet-pull"), timeout=self.timeouts.startup + 300)
+        res = run_net(self._compose("up", "-d", "--no-build", "--pull", "missing", "--quiet-pull"),
+                      timeout=self.timeouts.startup + 300, on_retry=self.r.step)
         if res.returncode != 0:
             start = re.search(r"unable to start container process: (.*)", res.output)
             if start:
@@ -426,7 +663,8 @@ class ChallengeRun:
             self.results["restart"] = "skipped"
             return True
         self.r.step(f"[{self.ch.label}] restart: the containers are restarted, as after a crash or a host reboot")
-        res = run(self._compose("restart", "-t", "5"), timeout=180)
+        ids = [c["Id"] for c in self._containers().values()]
+        res = run(["docker", "restart", "-t", "5", *ids], timeout=180) if ids else RunResult(1, "no containers")
         self._context = "after a restart"
         try:
             ok = res.returncode == 0 and self._wait_running() and self._check_ports()
@@ -491,6 +729,8 @@ class ChallengeRun:
                                "(budgets in .challenge-ci.yml).")
 
     def _compose(self, *args: str) -> list[str]:
+        if self.compose_file is None:   # deployed by Galvanize: address the project by name
+            return ["docker", "compose", "-p", self.project, *args]
         return ["docker", "compose", "-p", self.project, "-f", str(self.compose_file), *args]
 
     def _containers(self) -> dict[str, dict[str, Any]]:
@@ -552,7 +792,7 @@ class ChallengeRun:
 
     def _listening(self, container_id: str) -> tuple[list[tuple[str, int, str]], str]:
         """Sockets listening in the container's network namespace: (address, port, proto)."""
-        cmd = ["docker", "run", "--rm", "--network", f"container:{container_id}", HELPER_IMAGE,
+        cmd = ["docker", "run", "--rm", "--network", f"container:{container_id}", self._helper_image(),
                "sh", "-c", "for f in tcp tcp6 udp udp6; do echo \"## $f\"; cat /proc/net/$f 2>/dev/null; done"]
         res = run(cmd, timeout=120)
         if res.returncode != 0:
@@ -634,11 +874,11 @@ class ChallengeRun:
             net = self._network_of(containers[ep.service])
             probe = (
                 "import socket,sys\n"
-                f"s=socket.create_connection(('{ep.service}',{ep.port}),timeout=10)\n"
+                f"s=socket.create_connection(('{self._address_of(containers[ep.service], net) or ep.service}',{ep.port}),timeout=10)\n"
                 + ("s.sendall(b'GET / HTTP/1.0\\r\\nHost: x\\r\\n\\r\\n');d=s.recv(64);print(d.split(b'\\r\\n')[0].decode(errors='replace'))\n"
                    if ep.kind == "http" else "print('connected')\n")
             )
-            res = run(["docker", "run", "--rm", "--network", net, HELPER_IMAGE, "python3", "-c", probe], timeout=60)
+            res = run(["docker", "run", "--rm", "--network", net, self._helper_image(), "python3", "-c", probe], timeout=60)
             if res.returncode != 0:
                 self.err("E-PORT-UNREACHABLE", f"{ep.service}:{ep.port} accepts no connection from another container",
                          line=self.ch.line(*self._port_path(ep)),
@@ -673,6 +913,9 @@ class ChallengeRun:
             return "deploy_parameters.http_port" if "http_port" in self.params else "the http playbook default (http_port: 80)"
         return "deploy_parameters.expose"
 
+    def _address_of(self, container: dict[str, Any], net: str) -> str:
+        return (((container.get("NetworkSettings") or {}).get("Networks") or {}).get(net) or {}).get("IPAddress") or ""
+
     def _network_of(self, container: dict[str, Any]) -> str:
         nets = list(((container.get("NetworkSettings") or {}).get("Networks") or {}).keys())
         for n in nets:
@@ -705,7 +948,31 @@ class ChallengeRun:
                "CI": "true", "PYTHONUNBUFFERED": "1", "TERM": "dumb", "PWNLIB_NOTERM": "1"}
         args: list[str] = []
         net_args: list[str] = []
-        if self.deployment and self.deployment.endpoints:
+        if self.gdeployed is not None:
+            # Deployed by Galvanize: the solver gets what players get.
+            from .galvanize_engine import parse_connection_info
+            peps = parse_connection_info(self.gdeployed.connection_info)
+            if peps:
+                endpoints = [{"service": "", "host": e.host, "port": e.port, "protocol": "tcp",
+                              "type": "http" if e.scheme == "http" else "tcp", "scheme": e.scheme, "url": e.url,
+                              "connection_info": e.url if e.scheme == "http" else e.connection_info} for e in peps]
+                first = endpoints[0]
+                env.update({"CONNECTION_INFO": "\n".join(e["connection_info"] for e in endpoints),
+                            "CHALLENGE_HOST": first["host"], "CHALLENGE_PORT": str(first["port"]),
+                            "CHALLENGE_URL": first["url"], "CHALLENGE_ENDPOINTS": json.dumps(endpoints),
+                            "SOLVER_HOST": "solver"})
+                args = [first["host"], str(first["port"])]
+                net_args = self._player_net_args(peps)
+                net_args[2:2] = ["--network-alias", "solver"]
+                # Also join the challenge's own networks (compose projects), so its
+                # containers can call the solver back as $SOLVER_HOST.
+                nets = []
+                for c in self._containers().values():
+                    for n in ((c.get("NetworkSettings") or {}).get("Networks") or {}):
+                        if n not in nets and n not in ("bridge", "host", "none", self.genv.network):
+                            nets.append(n)
+                self._extra_solver_nets = nets
+        elif self.deployment and self.deployment.endpoints:
             containers = self._containers()
             endpoints = []
             nets: list[str] = []
@@ -807,7 +1074,8 @@ class ChallengeRun:
         if custom.is_file():
             tag = f"{self.project}-solver"
             self.r.ok(f"building the solver image from {custom.relative_to(self.workdir / 'challenge')}")
-            res = run(["docker", "build", "-t", tag, "-f", str(custom), str(solver_dir)], timeout=self.timeouts.build,
+            res = run_net(["docker", "build", "-t", tag, "-f", str(custom), str(solver_dir)], timeout=self.timeouts.build,
+                          on_retry=self.r.step,
                       env={"BUILDKIT_PROGRESS": "plain"})
             if res.returncode != 0:
                 self.err("E-SOLVER-IMAGE", "the solver's Dockerfile does not build", hint=build_hint(res.output),
@@ -816,11 +1084,11 @@ class ChallengeRun:
             self.built_images.append(tag)
             return tag
         image = self.cfg.solver_image or SOLVER_IMAGE_DEFAULT
-        if image_exists(image) or run(["docker", "pull", "-q", image], timeout=600).returncode == 0:
+        if image_exists(image) or run_net(["docker", "pull", "-q", image], timeout=600, on_retry=self.r.step).returncode == 0:
             return image
         # Fall back to building the default solver image shipped with the tool.
         self.r.ok(f"solver image {image} not available, building it from the bundled Dockerfile")
-        res = run(["docker", "build", "-t", image, str(SOLVER_DOCKERFILE.parent)], timeout=1200)
+        res = run_net(["docker", "build", "-t", image, str(SOLVER_DOCKERFILE.parent)], timeout=1200, on_retry=self.r.step)
         if res.returncode != 0:
             self.err("E-SOLVER-IMAGE", f"could not pull or build the default solver image {image}", details=tail(res.output, 40))
             return None
@@ -828,6 +1096,8 @@ class ChallengeRun:
 
     # ── cleanup ───────────────────────────────────────────────────────────
     def cleanup(self) -> None:
+        if self.genv is not None:
+            self.genv.close()
         for proj, f in self.second_projects:
             run(["docker", "compose", "-p", proj, "-f", str(f), "down", "-v", "--remove-orphans", "-t", "3"], timeout=180)
         if getattr(self, "compose_file", None):

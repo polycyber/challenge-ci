@@ -51,6 +51,7 @@ class Reporter:
     _summary: list[str] = field(default_factory=list)
     # challenge label -> error codes accepted for it (overrides.<path>.allow)
     allowed: object = None
+    _pending: list[Diagnostic] = field(default_factory=list)
 
     @classmethod
     def auto(cls, root: Path) -> "Reporter":
@@ -99,18 +100,11 @@ class Reporter:
         if d.line and loc:
             loc = f"{loc}:{d.line}"
         if self.github:
-            # One annotation per diagnostic: GitHub shows it on the PR diff at
-            # file:line, and in the run's annotation list. Newlines are encoded.
-            props = [f"title={d.code}" + (f" ({d.challenge})" if d.challenge else "")]
-            if d.file:
-                props.insert(0, f"file={self._rel(d.file)}")
-                if d.line:
-                    props.insert(1, f"line={d.line}")
-            body = d.message
-            if d.hint:
-                body += f"\n\nHow to fix: {d.hint}"
-            body += f"\n\nDocs: {d.doc_url}"
-            print(f"::{d.level} {','.join(props)}::{_gh_escape(body)}", flush=True)
+            # The log line now; the annotation (shown on the PR diff) at the end
+            # of the step, see flush_annotations().
+            print(f"{d.level.upper()} {d.code}{f' [{d.challenge}]' if d.challenge else ''} {loc}: {d.message}"
+                  + (f"\n  How to fix: {d.hint}" if d.hint else ""), flush=True)
+            self._pending.append(d)
             if d.details:
                 print(f"::group::{d.code} details", flush=True)
                 print(d.details.rstrip(), flush=True)
@@ -130,6 +124,52 @@ class Reporter:
         if d.details:
             lines.append(_indent(d.details.rstrip(), "      │ "))
         print("\n".join(lines), file=sys.stderr, flush=True)
+
+    def flush_annotations(self) -> None:
+        """Turn the diagnostics into GitHub annotations, within GitHub's limits.
+
+        GitHub keeps at most 10 annotations of each level per step: past
+        that, the rest silently disappear from the pull request. When a level
+        has more, they are grouped one annotation per file (at its first
+        problem), and anything still over the limit is counted in a last
+        annotation that points to the job summary, which always lists all.
+        """
+        if not self.github or not self._pending:
+            return
+        pending, self._pending = self._pending, []
+        for level in (ERROR, WARNING, NOTICE):
+            diags = [d for d in pending if d.level == level]
+            if not diags:
+                continue
+            if len(diags) <= ANNOTATION_LIMIT:
+                for d in diags:
+                    self._annotate(level, d.file, d.line, f"{d.code}" + (f" ({d.challenge})" if d.challenge else ""),
+                                   _body(d))
+                continue
+            by_file: dict[str, list[Diagnostic]] = {}
+            for d in diags:
+                by_file.setdefault(self._rel(d.file) if d.file else "", []).append(d)
+            files = list(by_file.items())
+            shown = files if len(files) <= ANNOTATION_LIMIT else files[:ANNOTATION_LIMIT - 1]
+            for rel, ds in shown:
+                first = min(ds, key=lambda d: d.line or 0)
+                lines = [f"line {d.line}: {d.code}: {d.message}" if d.line else f"{d.code}: {d.message}" for d in ds]
+                body = "\n".join(lines) + "\n\nEvery problem, with how to fix it, is in the job summary."
+                self._annotate(level, first.file, first.line, f"{len(ds)} {level}(s)" + (f" ({first.challenge})" if first.challenge else ""), body)
+            rest = files[len(shown):]
+            if rest:
+                n = sum(len(ds) for _, ds in rest)
+                self._annotate(level, None, None, f"{n} more {level}(s)",
+                               f"{n} more {level}(s) in {len(rest)} other file(s), not shown inline because GitHub keeps "
+                               f"only {ANNOTATION_LIMIT} annotations per level and step. The job summary lists all of them.")
+
+    def _annotate(self, level: str, file, line, title: str, body: str) -> None:
+        props = [f"title={_gh_prop(title)}"]
+        if file:
+            props.insert(0, f"file={self._rel(file)}")
+            if line:
+                props.insert(1, f"line={line}")
+        print(f"::{level} {','.join(props)}::{_gh_escape(body)}", flush=True)
 
     def step(self, text: str) -> None:
         """A progress line (stage started / passed)."""
@@ -187,6 +227,20 @@ def diagnostics_table(diags: list[Diagnostic], root: Path) -> str:
             f"{_md_cell(d.message)} | {_md_cell(d.hint)} |"
         )
     return "\n".join(rows)
+
+
+ANNOTATION_LIMIT = 10
+
+
+def _body(d: Diagnostic) -> str:
+    body = d.message
+    if d.hint:
+        body += f"\n\nHow to fix: {d.hint}"
+    return body + f"\n\nDocs: {d.doc_url}"
+
+
+def _gh_prop(text: str) -> str:
+    return _gh_escape(text).replace(":", "%3A").replace(",", "%2C")
 
 
 def _md_cell(text: str) -> str:

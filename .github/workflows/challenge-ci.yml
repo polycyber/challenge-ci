@@ -59,6 +59,16 @@ on:
         description: Image solver scripts run in (default ghcr.io/<owner of ci-repository>/challenge-ci-solver:1).
         type: string
         default: ""
+      galvanize-version:
+        description: >-
+          Galvanize version (image tag, e.g. 0.7.4) to deploy with. Empty: the
+          repository's galvanize_version in .challenge-ci.yml, else challenge-ci's default.
+        type: string
+        default: ""
+      build-cache:
+        description: Cache challenge image builds in the GitHub Actions cache (BuildKit).
+        type: boolean
+        default: true
     outputs:
       tested:
         description: Number of challenges that went through build/deploy/solve.
@@ -77,7 +87,7 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - name: Check out the challenges
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0        # to diff the push/PR against its base
           filter: blob:none     # history without file contents: fast on big repositories
@@ -86,14 +96,14 @@ jobs:
 
       - name: Check out challenge-ci ${{ inputs.ci-ref }}
         if: ${{ inputs.tool-path == '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ inputs.ci-repository }}
           ref: ${{ inputs.ci-ref }}
           path: .challenge-ci-tool
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
 
@@ -109,7 +119,9 @@ jobs:
           REPO_PATH: ${{ inputs.repo-path }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           CHALLENGE_CI_DOCS: ${{ github.server_url }}/${{ inputs.ci-repository }}/blob/${{ inputs.ci-ref }}/docs
-        run: challenge-ci plan --repo "$REPO_PATH" --only "$ONLY" --default-branch "$DEFAULT_BRANCH"
+          CHALLENGE_CI_GALVANIZE_VERSION: ${{ inputs.galvanize-version }}
+        # --galvanize: Galvanize's own parser indexes the selected challenges too.
+        run: challenge-ci plan --galvanize --repo "$REPO_PATH" --only "$ONLY" --default-branch "$DEFAULT_BRANCH"
 
   test:
     name: ${{ matrix.path }}
@@ -124,21 +136,21 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Check out the challenges
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           lfs: ${{ inputs.lfs }}
           persist-credentials: false
 
       - name: Check out challenge-ci ${{ inputs.ci-ref }}
         if: ${{ inputs.tool-path == '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ inputs.ci-repository }}
           ref: ${{ inputs.ci-ref }}
           path: .challenge-ci-tool
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
 
@@ -147,8 +159,23 @@ jobs:
           TOOL_PATH: ${{ inputs.tool-path || '.challenge-ci-tool' }}
         run: pip install --quiet --disable-pip-version-check "./$TOOL_PATH"
 
+      # BuildKit cache in the GitHub Actions cache, through a dedicated
+      # builder (use: false), so that only challenge builds go through it.
+      - name: Set up the build cache
+        id: buildx
+        if: ${{ inputs.build-cache }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          use: false
+      - name: Expose the cache to BuildKit
+        if: ${{ inputs.build-cache }}
+        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487  # v4.0.0
+
       - name: Build, deploy and solve
         env:
+          CHALLENGE_CI_BUILD_CACHE: ${{ inputs.build-cache && 'gha' || '' }}
+          CHALLENGE_CI_BUILDER: ${{ steps.buildx.outputs.name }}
+          CHALLENGE_CI_GALVANIZE_VERSION: ${{ inputs.galvanize-version }}
           # Paths come from the repository (and so from forks): never
           # interpolate them into the script itself.
           CHALLENGE_PATH: ${{ matrix.path }}

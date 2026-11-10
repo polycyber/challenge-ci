@@ -55,10 +55,10 @@ default.
 
 | Variable | Example | Notes |
 |---|---|---|
-| `CHALLENGE_HOST` | `tcp` | Host of the first endpoint |
-| `CHALLENGE_PORT` | `1337` | Port of the first endpoint |
-| `CHALLENGE_URL` | `http://web:8000` | URL of the first endpoint (`tcp://host:port` for TCP) |
-| `CONNECTION_INFO` | `nc tcp 1337` | What players see, one line per endpoint |
+| `CHALLENGE_HOST` | `ci.test` | Host of the first endpoint |
+| `CHALLENGE_PORT` | `45100` | Port of the first endpoint |
+| `CHALLENGE_URL` | `http://polypwn-web-notes-ci-team-1-1a2b3c4d.ci.test/` | URL of the first endpoint (`tcp://host:port` for TCP) |
+| `CONNECTION_INFO` | `tcp://ci.test:45100` | What players see, one line per endpoint (websites with `http://`, see below) |
 | `CHALLENGE_ENDPOINTS` | `[{"service": "web", "host": "web", "port": 8000, "protocol": "tcp", "type": "http", "scheme": "http", "url": "http://web:8000", "connection_info": "http://web:8000"}]` | Every endpoint, as JSON |
 | `SOLVER_HOST` | `solver` | Host name the challenge can use to reach the solver (see below) |
 | `CHALLENGE_DIR` | `/challenge` | The challenge directory (handouts, sources) |
@@ -67,7 +67,11 @@ default.
 
 The `CHALLENGE_HOST`, `CHALLENGE_PORT`, `CHALLENGE_URL`, `CONNECTION_INFO`,
 `CHALLENGE_ENDPOINTS` and `SOLVER_HOST` variables are only set for instanced
-(`type: zync`) challenges. Endpoints come from `published_ports` (tcp playbook), `http_port`
+(`type: zync`) challenges. They come from the connection information Galvanize
+gives players: TCP services on a published port of the instancer host
+(`ci.test` in CI), websites on their own subdomain through Traefik. During the
+event websites use `https://`; CI's Traefik serves them over plain `http://`,
+which is what these variables contain. Endpoints come from `published_ports` (tcp playbook), `http_port`
 (http playbook) or `expose` (custom_compose), in that order.
 
 **Never hard-code `localhost`, an IP address or a port.** Read the variables,
@@ -121,10 +125,11 @@ You need something else?
   same mounts, variables and command as above. The image therefore needs
   `python3` for a `.py` solver and `bash` for a `.sh` one.
 
-The solver container joins the challenge's Docker network. It reaches services
-by their names (`tcp` for the tcp playbook, `web` for the http playbook, the
-compose service name for custom_compose), exactly as given in the variables.
-It has internet access, but a solver should not need it.
+The solver connects exactly as given in the variables, like a player: to the
+instancer host's published ports and, for websites, through Traefik. It also
+joins the challenge's own Docker networks under the name `solver`
+(`$SOLVER_HOST`), so the challenge can call it back. It has internet access, but
+a solver should not need it.
 
 ### Callbacks (XSS bots, SSRF, reverse shells)
 

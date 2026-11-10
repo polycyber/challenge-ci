@@ -12,8 +12,9 @@ touches, it:
    unpinned base images and broken entrypoint scripts;
 2. **builds the Docker image(s)** of instanced challenges the way the deploy
    tooling does;
-3. **deploys them** the way Galvanize's `tcp` / `http` / `custom_compose`
-   playbooks would, and **checks the ports**: every declared port must be
+3. **deploys them with the real Galvanize** (pinned version, its own parser,
+   playbooks and connection info, behind Traefik) as a player starts an
+   instance, and **checks the ports**: every declared port must be
    open on all interfaces and reachable, HTTP endpoints must speak HTTP.
    It then starts **a second instance next to the first** (as for a second
    team), **restarts** the containers, and reports each instance's **idle
@@ -116,6 +117,16 @@ challenge-ci validate                        # static checks of every challenge,
 challenge-ci validate --changed              # static checks of what you changed
 ```
 
+**Before every commit or push**, automatically:
+
+```sh
+challenge-ci install-hook             # validate --changed before each commit
+challenge-ci install-hook --pre-push  # full test (Docker) before each push
+```
+
+or, with [pre-commit](https://pre-commit.com), the `challenge-ci-validate` and `challenge-ci-test`
+hooks of this repository (see [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml)).
+
 "What your branch changed" is computed like CI does on a pull request: every
 file changed since your branch left `upstream/main` (the main repository, as set
 up in CONTRIBUTING), or `origin/main` when there is no `upstream` remote, plus
@@ -150,8 +161,14 @@ update it when Galvanize changes how it reads `challenge.yml` or deploys.
 ### Releases
 
 Challenge repositories follow the moving major tag `v1`. To release:
-bump `__version__` in `challenge_ci/__init__.py`, tag `vX.Y.Z`, then move `v1`
-(`git tag -f v1 && git push -f origin v1`). The `solver-image` workflow
+1. move the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) under the new version;
+2. bump `__version__` in `challenge_ci/__init__.py`;
+3. tag `vX.Y.Z`, then move `v1` (`git tag -f v1 && git push -f origin v1`).
+
+Dependabot keeps actions (pinned to commit SHAs), Python libraries and base images current. The
+default Galvanize version (`galvanize_version` in `challenge_ci/config.py`) and the Traefik image
+are bumped by hand after a full self-test: a new Galvanize can change what passes, so a version
+that makes existing challenges fail goes to a new major version. The `solver-image` workflow
 publishes `ghcr.io/polycyber/challenge-ci-solver:1`. Breaking changes (a new
 check that fails existing challenges, a changed solver contract) go to `v2`.
 Challenge repositories then opt in by changing `@v1` and `ci-ref`.

@@ -130,8 +130,39 @@ def cmd_validate(args) -> int:
     return _finish(reporter, selected, root, "Validation")
 
 
+def schedule_due(days: int | None, today: int | None = None) -> tuple[bool, int]:
+    """(due, days until the next one) for a re-check every `days` days, counted from 1970-01-01."""
+    import time as _time
+    if not days:
+        return False, 0
+    today = int(_time.time() // 86400) if today is None else today
+    left = (-today) % days
+    return left == 0, left or days
+
+
+def _write_outputs(matrix: list) -> None:
+    out = os.environ.get("GITHUB_OUTPUT")
+    payload = json.dumps({"include": matrix})
+    if out:
+        with open(out, "a", encoding="utf-8") as fh:
+            fh.write(f"matrix={payload}\ncount={len(matrix)}\n")
+    else:
+        print(payload)
+
+
 def cmd_plan(args) -> int:
     root, cfg, reporter = _load(args)
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        due, left = schedule_due(cfg.scheduled_rerun_days)
+        if not due:
+            why = ("scheduled re-checks are off (scheduled_rerun_days: 0)" if not cfg.scheduled_rerun_days else
+                   f"not due today: every challenge is re-checked every {cfg.scheduled_rerun_days} day(s), next in {left} day(s)")
+            reporter.step(why)
+            reporter.summary(f"## Scheduled re-check skipped\n{why}.")
+            _write_outputs([])
+            reporter.write_summary()
+            return 0
+        reporter.step(f"scheduled re-check of every challenge (every {cfg.scheduled_rerun_days} day(s))")
     everything = find_challenges(root, cfg)
     only = [s for s in (args.only or "").replace("\n", ",").split(",") if s.strip()]
     if only == ["all"]:
@@ -149,6 +180,8 @@ def cmd_plan(args) -> int:
                            hint="Rename it to challenge.yml; any other name is ignored by CTFd and Galvanize.", file=p)
     selected = sel.challenges
     _validate(root, cfg, reporter, selected, everything)
+    if args.galvanize and cfg.deploy_engine == "galvanize":
+        _galvanize_contract(root, cfg, reporter, [c for c in selected if c.data.get("type") == "zync" and not reporter.errors(c.label)])
 
     matrix = []
     for ch in selected:
@@ -160,16 +193,49 @@ def cmd_plan(args) -> int:
             continue
         matrix.append({"path": ch.rel, "name": ch.name or ch.rel,
                        "stages": "build,deploy,isolation,restart,solve" if instanced else "solve"})
-    out = os.environ.get("GITHUB_OUTPUT")
-    payload = json.dumps({"include": matrix})
-    if out:
-        with open(out, "a", encoding="utf-8") as fh:
-            fh.write(f"matrix={payload}\ncount={len(matrix)}\n")
-    else:
-        print(payload)
+    _write_outputs(matrix)
     reporter.summary(f"### Runtime checks\n{len(matrix)} challenge(s) will be built/deployed/solved: "
                      + (", ".join(f"`{m['path']}`" for m in matrix) or "none"))
     return _finish(reporter, selected, root, "Validation", reason=sel.reason)
+
+
+def _galvanize_contract(root: Path, cfg, reporter: Reporter, challenges: list[Challenge]) -> None:
+    """Index the challenges with the real Galvanize: a challenge it would skip fails validation."""
+    import shutil
+    import tempfile
+
+    from . import runtime
+    from .galvanize_engine import GalvanizeEnv, GalvanizeEnvError
+    if not challenges:
+        return
+    problem = runtime.docker_available()
+    if problem:
+        reporter.warning("W-GALVANIZE-UNCHECKED", f"Galvanize {cfg.galvanize_version} could not check the challenges: {problem}",
+                         hint="Only challenge-ci's own checks ran. The runtime stage (with Docker) runs Galvanize again.")
+        return
+    reporter.step(f"indexing {len(challenges)} instanced challenge(s) with Galvanize {cfg.galvanize_version}")
+    workdir = Path(tempfile.mkdtemp(prefix="ci-galvanize-"))
+    env = GalvanizeEnv(cfg, workdir, runtime.run, runtime.run_net, step=reporter.step)
+    try:
+        env.start(challenges, root)
+        _, skipped = env.reload()
+    except GalvanizeEnvError as e:
+        reporter.warning("W-GALVANIZE-UNCHECKED", f"Galvanize {cfg.galvanize_version} could not check the challenges: {e.message}",
+                         hint="Only challenge-ci's own checks ran. The runtime stage runs Galvanize again.",
+                         details=runtime.tail(e.details, 30))
+        return
+    finally:
+        env.close()
+        shutil.rmtree(workdir, ignore_errors=True)
+    by_file = {c.file.relative_to(root).as_posix() if c.rel != "." else c.file.name: c for c in challenges}
+    for path, reason in skipped:
+        ch = by_file.get(path.lstrip("/"))
+        reporter.error("E-GALVANIZE-SKIPPED", f"Galvanize {cfg.galvanize_version} refuses this challenge: {reason}",
+                       hint="This is Galvanize's own parser, the one the event runs: the challenge would not exist for "
+                            "players. Fix challenge.yml or the compose file as the reason says.",
+                       file=ch.file if ch else root / path, challenge=ch.label if ch else "")
+    if not skipped:
+        reporter.ok(f"Galvanize {cfg.galvanize_version} accepts all {len(challenges)} instanced challenge(s)")
 
 
 def cmd_test(args) -> int:
@@ -271,6 +337,42 @@ def _print_table(rows) -> None:
     print("\n".join(lines), file=sys.stderr)
 
 
+HOOK_MARKER = "# installed by challenge-ci install-hook"
+
+
+def cmd_install_hook(args) -> int:
+    """Write a git hook that runs challenge-ci on the challenges this branch changes."""
+    root = _repo_root(args.repo)
+    try:
+        hooks = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", "hooks"],
+                               check=True, capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        print(f"error: {root} is not a git repository", file=sys.stderr)
+        return 1
+    hooks_dir = Path(hooks) if Path(hooks).is_absolute() else root / hooks
+    name = "pre-push" if args.pre_push else "pre-commit"
+    command = "challenge-ci test" if args.pre_push else "challenge-ci validate --changed"
+    hook = hooks_dir / name
+    if hook.exists() and HOOK_MARKER not in hook.read_text(errors="replace") and not args.force:
+        print(f"error: {hook} already exists and was not written by challenge-ci; use --force to replace it, "
+              f"or add `{command}` to it yourself", file=sys.stderr)
+        return 1
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f"""#!/bin/sh
+{HOOK_MARKER}
+# Runs the same checks as CI on the challenges this branch changes.
+# Skip once with: git {'push' if args.pre_push else 'commit'} --no-verify
+if ! command -v challenge-ci >/dev/null 2>&1; then
+    echo "challenge-ci is not installed (see its README); skipping the check" >&2
+    exit 0
+fi
+exec {command}
+""")
+    hook.chmod(0o755)
+    print(f"installed {hook}: runs `{command}` before every {'push' if args.pre_push else 'commit'}")
+    return 0
+
+
 def _cell(v: str) -> str:
     return {"passed": "✅ passed", "failed": "❌ failed"}.get(v, v)
 
@@ -287,6 +389,7 @@ def _finish(reporter: Reporter, selected, root: Path, title: str, reason: str = 
     if table:
         lines.append(table)
     reporter._summary.insert(0, "\n".join(lines))
+    reporter.flush_annotations()
     reporter.write_summary()
     report = os.environ.get("CHALLENGE_CI_REPORT") or getattr(_finish, "report", None)
     if report:
@@ -330,10 +433,17 @@ def main(argv: list[str] | None = None) -> int:
     common(p)
     p.add_argument("--only", help="comma-separated challenge paths or names, or 'all'")
     p.add_argument("--default-branch", default=os.environ.get("DEFAULT_BRANCH", "main"))
+    p.add_argument("--galvanize", action="store_true", help="also index the challenges with the real Galvanize (needs Docker)")
     p.set_defaults(func=cmd_plan)
 
+    p = sub.add_parser("install-hook", help="install a git hook running the checks before each commit (or push)")
+    p.add_argument("--repo", help="repository root (default: the enclosing git repository)")
+    p.add_argument("--pre-push", action="store_true", help="full test (Docker) before each push instead of validate before each commit")
+    p.add_argument("--force", action="store_true", help="replace an existing hook not written by challenge-ci")
+    p.set_defaults(func=cmd_install_hook)
+
     args = parser.parse_args(argv)
-    _finish.report = args.report
+    _finish.report = getattr(args, "report", None)
     return args.func(args)
 
 

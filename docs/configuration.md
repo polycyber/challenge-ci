@@ -38,6 +38,11 @@ list is used instead of the defaults, so repeat the defaults you want to keep.
 | `required_tags` | the CFSS score: `^CFSS:\d+(\.\d+)?/TS:[A-Z]/E:[A-Z]/HSFC:[YN]=\d+-\d+$` | replaces | Tags every challenge needs: a list of `{name, pattern, example, prefix}`. `null` turns the check off |
 | `expected_teams` | none | | Number of teams: the footprint report projects each challenge for that many instances (1 for `unique` challenges) |
 | `budgets` | none | | Per-instance limits that raise `W-BUDGET`: `memory` (`256m`), `cpu` (cores), `image_size` (`1g`), `startup` (seconds) |
+| `deploy_engine` | `galvanize` | | `galvanize`: deploy with the real Galvanize (its parser, playbooks and connection info, behind Traefik). `emulated`: render the compose project in Python, without Galvanize or Traefik |
+| `galvanize_version` | `0.7.4` | | Galvanize image tag to deploy with: pin the version the event runs |
+| `galvanize_image` | `ghcr.io/28pollux28/galvanize` | | Galvanize image (e.g. a fork) |
+| `traefik_image` | `traefik:v3.7` | | Traefik image in front of the instances |
+| `scheduled_rerun_days` | `7` | | Scheduled runs re-check every challenge once every this many days; `0` or `null` turns them off |
 | `overrides` | none | per challenge | Settings for some challenges only, see below |
 
 ### Per-challenge overrides
@@ -197,6 +202,23 @@ overrides:
     allow: [E-COMPOSE-DANGEROUS]   # nsjail needs SYS_ADMIN; reviewed by <name> on <date>
 ```
 
+**Deploy with the Galvanize version the event runs** (bump it together with the event's
+instancer; a new version can change what passes):
+
+```yaml
+galvanize_version: 0.7.4
+```
+
+A one-off test of another version, without changing the file: run the workflow with the
+`galvanize-version` input, or locally `CHALLENGE_CI_GALVANIZE_VERSION=0.7.5 challenge-ci test <dir>`.
+
+**Periodic full re-check** (catches base images that changed upstream and dead links before the
+event). The caller workflow triggers daily; challenge-ci runs every N days:
+
+```yaml
+scheduled_rerun_days: 3     # 0 or null: never
+```
+
 **A slow challenge, a flaky solver, a challenge CI cannot run:**
 
 ```yaml
@@ -247,6 +269,8 @@ The caller workflow (see [`examples/challenges.yml`](../examples/challenges.yml)
 | `repo-path` | `.` | Challenge repository directory inside the checkout |
 | `tool-path` | none | Install challenge-ci from this directory of the checkout instead of `ci-repository@ci-ref` (self-test, `act`) |
 | `solver-image` | from the ci repository owner | Default solver image (a repository's `solver_image` wins) |
+| `galvanize-version` | the repository's `galvanize_version` | Galvanize version for this run |
+| `build-cache` | `true` | Cache challenge image builds in the GitHub Actions cache |
 
 ## Environment variables
 
@@ -258,5 +282,11 @@ For local runs and special setups:
 | `CHALLENGE_CI_HELPER_IMAGE` | Image used to probe ports (default `python:3.12-alpine`) |
 | `CHALLENGE_CI_DOCS` | Base URL of the docs linked from messages |
 | `CHALLENGE_CI_REPORT` | Also write every diagnostic as JSON to this file (same as `--report`) |
+| `CHALLENGE_CI_GALVANIZE_VERSION` | Galvanize version, over `galvanize_version` |
+| `CHALLENGE_CI_DEPLOY_ENGINE` | `galvanize` or `emulated`, over `deploy_engine` |
+| `CHALLENGE_CI_BUILD_CACHE` | `gha` (GitHub Actions cache) or `local:<dir>`: BuildKit cache for challenge images |
+| `CHALLENGE_CI_BUILDER` | buildx builder for cached builds (one with the `docker-container` driver) |
+| `CHALLENGE_CI_NETWORK_RETRIES` | Retries of network/registry failures (default 2) |
+| `CHALLENGE_CI_DOCKER_SOCKET` | Docker socket path as seen by the Docker host, mounted into Galvanize and Traefik (default `/var/run/docker.sock`) |
 | `CHALLENGE_CI_IDLE_SECONDS` | How long an instance idles before its footprint is measured (default 10) |
 | `NO_COLOR` | No colours in terminal output |

@@ -300,6 +300,12 @@ maintainer accepts it explicitly with `overrides: {<dir>: {allow: [E-COMPOSE-DAN
 ### W-COMPOSE-CAP-ADD
 Other added capabilities. Fine when needed, but each one widens what an attacker can do.
 
+### W-EXPOSE-DEFAULT-NETWORK
+A service exposed with `type: http` declares no `networks:`. Galvanize (0.7.x) attaches it to the Traefik
+network, and a service with an explicit network list loses Docker Compose's implicit `default` network: it can
+no longer reach the other services (database, back end). Declare `networks: [default]` on it; Galvanize adds the
+Traefik network next to it.
+
 ### W-COMPOSE-FIXED-NAME
 A volume or network has a fixed `name:`, so every team's copy of the project shares it (state leaking between
 teams, or one instance blocking the others). Remove `name:`.
@@ -318,6 +324,38 @@ A shell script copied into the image (or a `.sh` solver) has Windows line ending
 ### E-SCRIPT-NOT-EXECUTABLE
 The exec-form `ENTRYPOINT`/`CMD` starts a script that is not executable and the Dockerfile never `chmod`s it:
 the container would fail with "permission denied". `git update-index --chmod=+x <file>`, or `RUN chmod +x`.
+
+## Galvanize (deployment engine)
+
+### E-GALVANIZE-SKIPPED
+The real Galvanize (the version set by `galvanize_version`) refuses to index the challenge, so it would not exist
+for players. The message gives Galvanize's own reason (invalid YAML for its parser, missing name/category/type,
+`expose` naming a missing service, compose file not found...). Checked by the plan job for every changed
+instanced challenge, and again before deploying.
+
+### E-GALVANIZE-DEPLOY
+Galvanize accepted the deployment request but its playbook failed (status `error`) or never became `running`.
+The message has Galvanize's error and the job log has its Ansible output: typically an image that does not exist
+on the host, a compose file Docker Compose rejects, or a port conflict.
+
+<a id="e-galvanize-env"></a><a id="w-galvanize-unchecked"></a>
+### E-GALVANIZE-ENV / W-GALVANIZE-UNCHECKED
+CI could not start Galvanize or Traefik (image not found for `galvanize_version`, registry down, Docker
+problem). It is not about the challenge: re-run the job. In the plan job it is only a warning, since the
+runtime stage tries again.
+
+### E-NO-CONNECTION-INFO
+Galvanize deployed the challenge but gives players no connection information: no `published_ports` (tcp), or no
+`expose` entry (custom_compose).
+
+### E-PLAYER-UNREACHABLE
+Connecting the way players do (to the published port on the instancer host, or through Traefik) fails although
+the service listens inside its container.
+
+### E-ROUTING
+Traefik answers instead of the challenge: `404 page not found` means the service is not attached to Traefik
+(for compose, list it in `expose` with `type: http`, and keep its networks), `502`/`504` means nothing listens
+on the declared port (`http_port`, `expose.port`).
 
 ## Build
 
