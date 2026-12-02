@@ -89,8 +89,8 @@ their fork. Two ways to get it; both need Docker running.
 **With Python 3.10+** (pipx keeps it isolated):
 
 ```sh
-pipx install /path/to/challenge-ci        # a clone of this repository
-# once published: pipx install git+https://github.com/polycyber/challenge-ci@v1
+pipx install git+https://github.com/polycyber/challenge-ci@v1
+# or from a clone: pipx install /path/to/challenge-ci
 ```
 
 **With Docker only** (Linux, macOS, Windows/WSL): the wrapper builds a small

@@ -6,6 +6,8 @@ challenges fail, or changes the solver contract, is a new major version.
 
 ## Unreleased
 
+## 1.1.0
+
 ### Added
 - Deployment with the real Galvanize, pinned by `galvanize_version` (default 0.7.4) or the
   `galvanize-version` workflow input: Galvanize's own parser (`E-GALVANIZE-SKIPPED`, also checked by
