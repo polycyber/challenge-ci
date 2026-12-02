@@ -1,3 +1,3 @@
 """challenge-ci: checks CTF challenges against the ctfcli spec and Galvanize, then builds, deploys and solves them."""
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"

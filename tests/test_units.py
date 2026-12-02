@@ -419,3 +419,44 @@ def test_show_tcp_ports_follows_galvanize_version(tmp_path, version, extra, pres
 def test_galvanize_version_tuple():
     assert gz.version_tuple("0.7.5") == (0, 7, 5) and gz.version_tuple("v0.7.10") > gz.version_tuple("0.7.9")
     assert gz.version_tuple("latest") > gz.version_tuple("9.9.9")
+
+
+def _cross_codes(tmp_path, yml, config):
+    """Repository-wide checks (names, requirements) for a one-challenge repository."""
+    from challenge_ci import config as config_mod
+    from challenge_ci.discovery import load_challenge
+    from challenge_ci.report import Reporter
+    from challenge_ci.validate import Validator
+
+    if config is not None:
+        (tmp_path / ".challenge-ci.yml").write_text(config)
+    d = tmp_path / "chall"
+    d.mkdir(exist_ok=True)
+    (d / "challenge.yml").write_text(yml)
+    cfg = config_mod.load(tmp_path)
+    r = Reporter(root=tmp_path)
+    ch = load_challenge(d / "challenge.yml", tmp_path)
+    Validator(tmp_path, cfg, r).check_cross([ch], [ch])
+    return {x.code for x in r.diagnostics}
+
+
+RULES_REQ = "name: {name}\nauthor: x\ncategory: Misc\ndescription: x\nvalue: 1\ntype: standard\nflags:\n  - f{{{flag}}}\n" \
+            "tags: [\"CFSS:0.3/TS:I/E:M/HSFC:N=4-7\"]\n{reqs}"
+
+
+@pytest.mark.parametrize("name,reqs,missing", [
+    ("Chall", "", True),
+    ("Chall", "requirements: [Other]\n", True),
+    ("Chall", "requirements: [Rules]\n", False),
+    ("Chall", "requirements:\n  prerequisites: [Rules]\n  anonymize: true\n", False),
+    ("Rules", "", False),                      # the required challenge itself is exempt
+])
+def test_required_requirements(tmp_path, name, reqs, missing):
+    cfg = "required_requirements: [Rules]\nexternal_requirements: [Rules, Other]\n"
+    codes = _cross_codes(tmp_path, RULES_REQ.format(name=name, flag=name, reqs=reqs), cfg)
+    assert ("E-REQUIREMENT-MISSING" in codes) == missing, codes
+
+
+def test_required_requirements_off_by_default(tmp_path):
+    codes = _cross_codes(tmp_path, RULES_REQ.format(name="Chall", flag="c", reqs=""), None)
+    assert "E-REQUIREMENT-MISSING" not in codes

@@ -25,6 +25,7 @@ list is used instead of the defaults, so repeat the defaults you want to keep.
 | `flag_format` | none | | Regex every static flag must match, case-insensitive, from the start (`'^polycyber\{.+\}$'`) |
 | `flag_format_level` | `error` | | `error` or `warning` |
 | `external_requirements` | none | | Names allowed in `requirements` although no challenge in the repository has them (e.g. a "Rules" challenge made by hand in CTFd) |
+| `required_requirements` | none | | Challenges every other challenge must list in `requirements` (e.g. a "Rules" challenge solved first); `E-REQUIREMENT-MISSING` otherwise. The challenges named here are exempt |
 | `required_files` | none | | Files every challenge directory must contain; globs allowed, `a\|b` means either |
 | `solution_dirs` | `solution`, `solutions`, `writeup`, `solve` | replaces | Directories whose files must never be listed in `files:` (they would be handed to players) |
 | `require_solver` | `off` | | `off`, `warning` or `error` when a challenge has no [solver](solver-spec.md) |
@@ -128,6 +129,14 @@ flag_format_level: warning
 
 ```yaml
 external_requirements: [Rules]
+```
+
+**Every challenge requires the Rules challenge** (players solve it first; the Rules challenge itself is
+exempt). Rules can be a challenge of the repository, or only exist in CTFd (then list it in
+`external_requirements` too):
+
+```yaml
+required_requirements: [Rules]
 ```
 
 **Mandatory files and solvers:**

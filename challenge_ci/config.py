@@ -86,6 +86,10 @@ class Config:
     # Challenge names that exist in CTFd but not in this repository (e.g. a
     # "Rules" challenge created by hand), so requirements on them are fine.
     external_requirements: list[str] = field(default_factory=list)
+    # Challenges every other challenge must list in `requirements` (e.g. a
+    # "Rules" challenge players solve first). The challenges named here are
+    # exempt from it.
+    required_requirements: list[str] = field(default_factory=list)
     # Files every challenge directory must contain (relative paths, globs ok;
     # use "a|b" for "a or b").
     required_files: list[str] = field(default_factory=list)
@@ -169,7 +173,7 @@ class ConfigError(Exception):
 
 
 _LIST_KEYS = {"ignore", "categories", "extra_categories", "allowed_types", "playbooks", "external_requirements",
-              "required_files", "solution_dirs", "placeholders"}
+              "required_requirements", "required_files", "solution_dirs", "placeholders"}
 
 
 def load(repo_root: Path, explicit: str | None = None) -> Config:
