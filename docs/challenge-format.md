@@ -46,6 +46,7 @@ deploy_parameters:
   published_ports: [1337]     # tcp
   http_port: 8000             # http (default 80)
   unique: false               # true: a single instance shared by everyone
+  instance_group: dna-lab     # optional (Galvanize 0.7.5+): challenges with the same group share one instance per team
   env:                        # environment variables of the container
     FLAG: polycyber{...}
   resource_limits:            # overrides Galvanize's defaults
@@ -95,7 +96,14 @@ deploy_parameters:
       port: 22
       type: tcp
       scheme: ssh        # optional connection-info hint
+  show_tcp_ports: true   # needed to show the ssh port: see below
 ```
+
+When a challenge exposes a website (`type: http`), Galvanize's connection info lists only the websites, so
+players never see its `tcp` endpoints. From Galvanize 0.7.5, add `show_tcp_ports: true` (a real boolean) to `deploy_parameters` and
+the published tcp ports follow the websites, one per line. Without any http endpoint, tcp ports are always
+listed. CI warns with `W-TCP-HIDDEN` when tcp endpoints would be hidden, and refuses `show_tcp_ports` /
+`instance_group` when `galvanize_version` is older than 0.7.5, which ignores them.
 
 ## How CI builds and deploys
 

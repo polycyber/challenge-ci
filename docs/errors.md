@@ -69,7 +69,7 @@ A required field (`name`, `author`, `category`, `description`, `type`, `value`) 
 
 ### E-TYPE
 A field has the wrong kind of value. Common cases: `value: "100"` (quoted number: remove the quotes),
-`unique: "false"` (Galvanize treats any string as false: write `false`), `name: yes` (YAML reads it as a
+`unique: "false"` or `show_tcp_ports: "true"` (Galvanize treats any string as false: write `false` / `true`), an empty `instance_group`, `name: yes` (YAML reads it as a
 boolean: quote it).
 
 ### E-ENUM
@@ -213,7 +213,8 @@ A `zync` challenge without `deploy_parameters` (and no compose file).
 
 ### E-UNKNOWN-DEPLOY-KEY
 A `deploy_parameters` (or `resource_limits`) key Galvanize does not know. Usually a typo
-(`publish_ports`, `httpport`, `image_name`).
+(`publish_ports`, `httpport`, `image_name`), or a key newer than the repository's `galvanize_version`
+(`show_tcp_ports` and `instance_group` need 0.7.5).
 
 <a id="e-playbook-missing"></a><a id="e-playbook"></a>
 ### E-PLAYBOOK-MISSING / E-PLAYBOOK
@@ -268,6 +269,12 @@ The `expose` block is malformed or names a service that is not in the compose fi
 
 ### W-NO-EXPOSE
 A compose challenge without `expose`: Galvanize routes no service to players.
+
+### W-TCP-HIDDEN
+The challenge exposes a website (`type: http`) and tcp endpoints, without `show_tcp_ports: true`. Galvanize's
+connection info then lists only the websites: players never learn the tcp ports. Add `show_tcp_ports: true` to
+`deploy_parameters` (Galvanize 0.7.5 or later: older versions cannot list them), so the published tcp ports are
+listed after the websites.
 
 <a id="w-compose-no-image"></a><a id="e-compose-no-image"></a>
 ### W-COMPOSE-NO-IMAGE / E-COMPOSE-NO-IMAGE

@@ -1,0 +1,17 @@
+name: TCP hidden
+author: ci
+category: web
+description: A website and an SSH-like service, but players are only given the website.
+value: 1
+type: zync
+deploy_parameters:
+  expose:
+    - service: web
+      port: 80
+      type: http
+    - service: shell
+      port: 22
+      type: tcp
+      scheme: ssh
+flags:
+  - ctf{tcp_hidden}

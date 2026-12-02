@@ -7,3 +7,5 @@ timeouts:
   solve: 60
 # the CFSS tag requirement has dedicated tests
 required_tags: null
+# The Galvanize version PolyPwn runs (show_tcp_ports, instance_group need 0.7.5).
+galvanize_version: '0.7.5'

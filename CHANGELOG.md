@@ -6,6 +6,19 @@ challenges fail, or changes the solver contract, is a new major version.
 
 ## Unreleased
 
+## 1.2.1
+
+### Fixed
+- `deploy_parameters.show_tcp_ports` and `instance_group`, read by Galvanize 0.7.5, are accepted instead of
+  `E-UNKNOWN-DEPLOY-KEY` when `galvanize_version` is 0.7.5 or later (older versions ignore them, and the error
+  now says which version they need); both are type-checked like `unique` (`E-TYPE`).
+
+### Added
+- `W-TCP-HIDDEN`: a challenge exposing a website and tcp endpoints without `show_tcp_ports: true`, whose tcp
+  ports Galvanize would not show to players.
+- Fixture `web/multi-endpoint-ok` (a website and a tcp port, both given to players); the fixture repositories
+  deploy with Galvanize 0.7.5.
+
 ## 1.2.0
 
 ### Changed

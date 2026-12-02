@@ -38,6 +38,25 @@ DEPLOY_PARAMETER_KEYS = {
     "image", "published_ports", "http_port", "unique", "env", "compose_definition",
     "compose_file", "expose", "resource_limits",
 }
+# Keys read by Galvanize itself from a given version on: list published tcp
+# ports after the http endpoints in the connection info; share one instance
+# between challenges.
+VERSIONED_DEPLOY_PARAMETER_KEYS = {"show_tcp_ports": (0, 7, 5), "instance_group": (0, 7, 5)}
+
+
+def version_tuple(version: str) -> tuple[int, ...]:
+    """'0.7.5' -> (0, 7, 5); unparsable parts (e.g. 'latest', '0.8.0-rc1' suffixes) count as very new."""
+    out = []
+    for part in str(version).lstrip("v").split("."):
+        m = re.match(r"\d+", part)
+        out.append(int(m.group(0)) if m else 10**6)
+    return tuple(out)
+
+
+def deploy_parameter_keys(galvanize_version: str) -> set[str]:
+    """The deploy_parameters keys the given Galvanize version understands."""
+    v = version_tuple(galvanize_version)
+    return DEPLOY_PARAMETER_KEYS | {k for k, since in VERSIONED_DEPLOY_PARAMETER_KEYS.items() if v >= since}
 RESOURCE_LIMIT_KEYS = {"cpus", "memory", "pids_limit"}
 
 

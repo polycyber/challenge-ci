@@ -1,0 +1,10 @@
+services:
+  front:
+    build: ./front
+    image: fixture-multi-endpoint-front
+    networks: [default]
+  shell:
+    build: ./shell
+    image: fixture-multi-endpoint-shell
+    environment:
+      FLAG: ctf{multi_endpoint_ok}

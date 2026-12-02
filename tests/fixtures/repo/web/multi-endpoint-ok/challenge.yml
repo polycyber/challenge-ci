@@ -1,0 +1,19 @@
+name: Multi endpoint OK
+author: ci
+category: web
+description: A website and a TCP service; players get both endpoints.
+value: 100
+type: zync
+deploy_parameters:
+  unique: false
+  show_tcp_ports: true
+  instance_group: multi-endpoint
+  expose:
+    - service: front
+      port: 8080
+      type: http
+    - service: shell
+      port: 1337
+      type: tcp
+flags:
+  - ctf{multi_endpoint_ok}

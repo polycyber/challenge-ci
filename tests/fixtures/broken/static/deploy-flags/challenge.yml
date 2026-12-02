@@ -1,0 +1,15 @@
+name: Deploy flags
+author: ci
+category: web
+description: show_tcp_ports quoted and an empty instance_group.
+value: 1
+type: zync
+deploy_parameters:
+  show_tcp_ports: "yes"
+  instance_group: ""
+  expose:
+    - service: web
+      port: 80
+      type: http
+flags:
+  - ctf{deploy_flags}

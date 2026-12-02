@@ -232,7 +232,7 @@ def _validate(tmp_path, yml, config=None, files=None):
     return r.diagnostics
 
 
-BASE = "name: x\nauthor: x\ncategory: Misc\ndescription: x\nvalue: 100\ntype: standard\nflags:\n  - f{x}\n"
+BASE = "name: x\nauthor: x\ncategory: Misc\ndescription: x\nvalue: 100\ntype: standard\nflags:\n  - f{{x}}\n"
 
 
 @pytest.mark.parametrize("tags,code", [
@@ -388,3 +388,34 @@ def test_install_hook(tmp_path):
     assert main(["install-hook", "--repo", str(tmp_path), "--force"]) == 0
     assert main(["install-hook", "--repo", str(tmp_path), "--pre-push"]) == 0
     assert "exec challenge-ci test" in (tmp_path / ".git" / "hooks" / "pre-push").read_text()
+
+
+MULTI = ("name: x\nauthor: x\ncategory: Web\ndescription: x\nvalue: 1\ntype: zync\nflags:\n  - f{{x}}\n"
+         "tags: [\"CFSS:0.3/TS:I/E:M/HSFC:N=4-7\"]\n"
+         "deploy_parameters:\n{extra}  expose:\n    - {{service: web, port: 80, type: http}}\n"
+         "    - {{service: ssh, port: 22, type: tcp}}\n")
+MULTI_COMPOSE = {"compose.yaml": "services:\n  web:\n    image: web:1\n    networks: [default]\n  ssh:\n    image: ssh:1\n"}
+
+
+@pytest.mark.parametrize("version,extra,present,absent", [
+    # 0.7.5 reads show_tcp_ports and instance_group
+    ("0.7.5", "", {"W-TCP-HIDDEN"}, {"E-UNKNOWN-DEPLOY-KEY"}),
+    ("0.7.5", "  show_tcp_ports: true\n  instance_group: lab\n", set(), {"W-TCP-HIDDEN", "E-UNKNOWN-DEPLOY-KEY", "E-TYPE"}),
+    ("0.8.0", "  show_tcp_ports: true\n", set(), {"W-TCP-HIDDEN", "E-UNKNOWN-DEPLOY-KEY"}),
+    ("0.7.5", "  show_tcp_ports: \"true\"\n", {"E-TYPE", "W-TCP-HIDDEN"}, {"E-UNKNOWN-DEPLOY-KEY"}),
+    # 0.7.4 does not: the keys are refused, the tcp port stays hidden
+    ("0.7.4", "  show_tcp_ports: true\n", {"E-UNKNOWN-DEPLOY-KEY", "W-TCP-HIDDEN"}, set()),
+    ("0.7.4", "  instance_group: lab\n", {"E-UNKNOWN-DEPLOY-KEY"}, set()),
+])
+def test_show_tcp_ports_follows_galvanize_version(tmp_path, version, extra, present, absent):
+    diags = _validate(tmp_path, MULTI.format(extra=extra), config=f"galvanize_version: '{version}'\n", files=MULTI_COMPOSE)
+    codes = {d.code for d in diags}
+    assert present <= codes and not absent & codes, codes
+    if version == "0.7.4" and "show_tcp_ports" in extra:
+        msg = next(d for d in diags if d.code == "E-UNKNOWN-DEPLOY-KEY").message
+        assert "needs Galvanize 0.7.5" in msg
+
+
+def test_galvanize_version_tuple():
+    assert gz.version_tuple("0.7.5") == (0, 7, 5) and gz.version_tuple("v0.7.10") > gz.version_tuple("0.7.9")
+    assert gz.version_tuple("latest") > gz.version_tuple("9.9.9")

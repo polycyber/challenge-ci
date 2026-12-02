@@ -1,0 +1,3 @@
+services:
+  web:
+    image: fixture-deploy-flags-web:1
