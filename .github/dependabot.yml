@@ -24,6 +24,13 @@ updates:
     directories: [/, /challenge_ci/solver]
     schedule:
       interval: weekly
+    # A new Python minor version usually lacks wheels for the solver's
+    # libraries (e.g. zstandard for pwntools on 3.15), so the image fails to
+    # build. Patch updates still come in; bump the minor version by hand
+    # once the solver requirements install on it.
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 # Not covered: the default Galvanize version (galvanize_version in
 # challenge_ci/config.py) and Traefik image, bumped by hand after a full
 # self-test, because a new Galvanize can change what passes.
