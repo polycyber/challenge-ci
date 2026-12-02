@@ -1,0 +1,6 @@
+services:
+  web:
+    image: fixture-tcp-hidden-web:1
+    networks: [default]
+  shell:
+    image: fixture-tcp-hidden-shell:1

@@ -431,14 +431,26 @@ class Validator:
         if not isinstance(params, dict):
             self._expect(ch, "deploy_parameters", params, (dict,), "a mapping")
             return
+        known = gz.deploy_parameter_keys(self.cfg.galvanize_version)
         for key in params:
-            if key not in gz.DEPLOY_PARAMETER_KEYS:
-                sug = _suggest(str(key), gz.DEPLOY_PARAMETER_KEYS)
+            if key in gz.VERSIONED_DEPLOY_PARAMETER_KEYS and key not in known:
+                since = ".".join(map(str, gz.VERSIONED_DEPLOY_PARAMETER_KEYS[key]))
+                self._err(ch, "E-UNKNOWN-DEPLOY-KEY", f"deploy_parameters.{key} needs Galvanize {since} or later; "
+                          f"this repository deploys with {self.cfg.galvanize_version}", "deploy_parameters", key,
+                          hint=f"Galvanize {self.cfg.galvanize_version} ignores it. Set galvanize_version: {since} (or later) in "
+                               ".challenge-ci.yml if the event's instancer runs that version, or remove the key.")
+            elif key not in known:
+                sug = _suggest(str(key), known)
                 self._err(ch, "E-UNKNOWN-DEPLOY-KEY", f"unknown deploy_parameters key '{key}'", "deploy_parameters", key,
-                          hint=(f"Did you mean '{sug}'? " if sug else "") + "Known keys: " + ", ".join(sorted(gz.DEPLOY_PARAMETER_KEYS)))
-        if "unique" in params and not isinstance(params["unique"], bool):
-            self._err(ch, "E-TYPE", f"deploy_parameters.unique must be true or false, got {params['unique']!r}", "deploy_parameters", "unique",
-                      hint="Galvanize treats anything but a real boolean as false. Remove the quotes.")
+                          hint=(f"Did you mean '{sug}'? " if sug else "") + "Known keys: " + ", ".join(sorted(known)))
+        for flag in ("unique", "show_tcp_ports"):
+            if flag in params and not isinstance(params[flag], bool):
+                self._err(ch, "E-TYPE", f"deploy_parameters.{flag} must be true or false, got {params[flag]!r}", "deploy_parameters", flag,
+                          hint="Galvanize treats anything but a real boolean as false. Remove the quotes.")
+        if "instance_group" in params and (not isinstance(params["instance_group"], str) or not params["instance_group"].strip()):
+            self._err(ch, "E-TYPE", f"deploy_parameters.instance_group must be a non-empty name, got {params['instance_group']!r}",
+                      "deploy_parameters", "instance_group",
+                      hint="Challenges with the same instance_group share one instance per team, e.g. instance_group: dna-visualizer")
         env = params.get("env")
         if env is not None:
             if not isinstance(env, dict):
@@ -582,6 +594,19 @@ class Validator:
                      "reach the other services of the challenge", "services", exp.service,
                      level="warning", hint=f"Declare it explicitly so it keeps both:\n  {exp.service}:\n    networks: [default]\n"
                      "(Galvanize adds the Traefik network next to it.)")
+        tcp = [e.service for e in exposures if e.type == "tcp"]
+        supported = "show_tcp_ports" in gz.deploy_parameter_keys(self.cfg.galvanize_version)
+        if tcp and any(e.type == "http" for e in exposures) and not (supported and params.get("show_tcp_ports") is True):
+            if supported:
+                fix = ("Add `show_tcp_ports: true` to deploy_parameters: Galvanize then lists the published tcp ports after "
+                       "the websites.")
+            else:
+                fix = (f"Galvanize {self.cfg.galvanize_version} cannot list them. From Galvanize 0.7.5, `show_tcp_ports: true` "
+                       "does (set galvanize_version in .challenge-ci.yml to the event's version); otherwise tell players the "
+                       "port another way, or use a separate challenge for the tcp service.")
+            self._err(ch, "W-TCP-HIDDEN", f"players will not see the tcp endpoint(s) of {', '.join(sorted(set(tcp)))}: with an http "
+                      "endpoint, Galvanize lists only the websites in the connection info", "deploy_parameters", "expose",
+                      level="warning", hint=fix)
         if not exposures:
             self._err(ch, "W-NO-EXPOSE", "no `expose` entry: Galvanize will not route any service to players",
                       "deploy_parameters", level="warning",
