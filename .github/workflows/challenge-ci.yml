@@ -91,7 +91,10 @@ jobs:
         with:
           fetch-depth: 0        # to diff the push/PR against its base
           filter: blob:none     # history without file contents: fast on big repositories
-          lfs: ${{ inputs.lfs }}
+          # No LFS here: git lfs cannot scan a blob:none clone ("Could not scan for
+          # Git LFS files"), and static validation only needs the pointer files.
+          # The runtime jobs below fetch LFS content with the `lfs` input.
+          lfs: false
           persist-credentials: false
 
       - name: Check out challenge-ci ${{ inputs.ci-ref }}

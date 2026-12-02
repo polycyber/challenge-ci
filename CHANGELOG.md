@@ -6,6 +6,13 @@ challenges fail, or changes the solver contract, is a new major version.
 
 ## Unreleased
 
+## 1.3.1
+
+### Fixed
+- With `lfs: true`, the validation job failed at checkout ("Could not scan for Git LFS files"): Git LFS
+  cannot scan its history-only (`blob:none`) clone. Validation now reads the LFS pointer files; the build,
+  deploy and solve jobs still fetch the LFS content.
+
 ## 1.3.0
 
 ### Added
