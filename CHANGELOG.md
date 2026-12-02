@@ -6,6 +6,21 @@ challenges fail, or changes the solver contract, is a new major version.
 
 ## Unreleased
 
+## 1.2.0
+
+### Changed
+- Default solver image: Debian 13 (`python:3.12-slim-trixie`) and the latest solver libraries:
+  pwntools 4.15.1, requests 2.34.2, beautifulsoup4 4.15.0, pycryptodome 4.7.0, websocket-client 1.9.2,
+  z3-solver 5.4.1.0, sympy 1.14.0. z3-solver 5's arm64 wheel needs glibc 2.38, newer than bookworm's.
+
+### Fixed
+- A service that exits under Galvanize (whose playbooks set `restart: unless-stopped`, so it
+  crash-loops) is reported as `E-CONTAINER-EXITED` with its logs as soon as it restarts, instead of
+  `E-GALVANIZE-DEPLOY` after the full startup timeout.
+- Websites are given `CHALLENGE_CI_ROUTE_GRACE` seconds (default 30) for Traefik to register their route
+  before `E-ROUTING`: on a busy host the first request could beat the route, after deploy or restart.
+- Dependabot no longer proposes Python minor/major upgrades of the solver image.
+
 ## 1.1.0
 
 ### Added

@@ -109,7 +109,7 @@ differing positions). The real flag is never printed in the logs.
 ## 4. Environment
 
 By default the solver runs in `ghcr.io/polycyber/challenge-ci-solver:1`
-(linux/amd64 and arm64), based on `python:3.12-slim` with:
+(linux/amd64 and arm64), based on `python:3.12-slim-trixie` with:
 
 * Python: pwntools, requests, beautifulsoup4, pycryptodome, websocket-client,
   z3-solver, sympy (pinned versions in

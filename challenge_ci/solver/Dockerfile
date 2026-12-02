@@ -1,6 +1,6 @@
 # Default image solver scripts run in (ghcr.io/polycyber/challenge-ci-solver).
 # See docs/solver-spec.md for what is available and how to customise it.
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-trixie
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
