@@ -274,7 +274,7 @@ The caller workflow (see [`examples/challenges.yml`](../examples/challenges.yml)
 | `ci-ref` | `v1` | challenge-ci version to run; keep it equal to the `@ref` in `uses:` |
 | `max-parallel` | `6` | Challenges tested at once |
 | `runs-on` | `ubuntu-latest` | Runner label (a self-hosted runner needs Docker and Compose v2) |
-| `lfs` | `false` | Fetch Git LFS files |
+| `lfs` | `false` | Fetch Git LFS files in the build, deploy and solve jobs (validation reads the pointer files) |
 | `repo-path` | `.` | Challenge repository directory inside the checkout |
 | `tool-path` | none | Install challenge-ci from this directory of the checkout instead of `ci-repository@ci-ref` (self-test, `act`) |
 | `solver-image` | from the ci repository owner | Default solver image (a repository's `solver_image` wins) |
