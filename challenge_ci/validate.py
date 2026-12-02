@@ -135,11 +135,18 @@ class Validator:
         known = set(by_name) | set(self.cfg.external_requirements)
         lower = {n.lower(): n for n in known}
         graph: dict[str, list[str]] = {}
+        mandatory = [m for m in self.cfg.required_requirements if isinstance(m, str)]
         for c in good:
             reqs = _requirement_names(c.data.get("requirements"))
             graph[c.name] = [r for r in reqs if isinstance(r, str)]
             if c.rel not in sel:
                 continue
+            for m in mandatory:
+                if c.name not in mandatory and m not in reqs:
+                    self._err(c, "E-REQUIREMENT-MISSING", f"the challenge does not require '{m}', which every challenge must",
+                              "requirements" if "requirements" in c.data else "name",
+                              hint=f"Add it to the challenge's requirements:\nrequirements:\n  - {m}\n"
+                                   "(required_requirements in .challenge-ci.yml)")
             for i, r in enumerate(reqs):
                 if isinstance(r, int):
                     self._err(c, "W-REQUIREMENT-ID", f"requirement {r} is a CTFd challenge ID; IDs differ between CTFd instances",

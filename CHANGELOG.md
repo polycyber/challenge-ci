@@ -6,6 +6,12 @@ challenges fail, or changes the solver contract, is a new major version.
 
 ## Unreleased
 
+## 1.3.0
+
+### Added
+- `required_requirements` (`.challenge-ci.yml`): challenges every other challenge must list in `requirements`,
+  such as a Rules challenge; `E-REQUIREMENT-MISSING` otherwise. Off by default.
+
 ## 1.2.1
 
 ### Fixed

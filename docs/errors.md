@@ -133,6 +133,11 @@ does not exist.
 A requirement is not the `name` of any challenge in the repository. Check the exact spelling (case
 included). A challenge that only exists in CTFd goes into `external_requirements`.
 
+### E-REQUIREMENT-MISSING
+The repository requires every challenge to list some challenges in `requirements` (`required_requirements` in
+`.challenge-ci.yml`, e.g. a Rules challenge players solve first), and this one does not. Add them:
+`requirements: [Rules]`. The object form `{prerequisites: [...]}` works too.
+
 <a id="e-requirement-self"></a><a id="e-requirement-cycle"></a>
 ### E-REQUIREMENT-SELF / E-REQUIREMENT-CYCLE
 The challenge requires itself, or requirements loop (A needs B needs A): none of them could be unlocked.
