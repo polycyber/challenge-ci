@@ -267,6 +267,20 @@ class GalvanizeEnv:
         out = self.run(["docker", "ps", "-a", "--format", "{{.Label \"com.docker.compose.project\"}}"], timeout=60).output
         return {p for p in out.split() if p}
 
+    def _crash_looping(self, projects: set[str]) -> bool:
+        """A container of these compose projects has restarted, or is dead."""
+        for project in projects:
+            ids = self.run(["docker", "ps", "-a", "-q", "--filter", f"label=com.docker.compose.project={project}"],
+                           timeout=30).output.split()
+            if not ids:
+                continue
+            out = self.run(["docker", "inspect", "-f", "{{.RestartCount}} {{.State.Status}}", *ids], timeout=30).output
+            for line in out.splitlines():
+                count, _, status = line.strip().partition(" ")
+                if (count.isdigit() and int(count) > 0) or status in ("restarting", "dead"):
+                    return True
+        return False
+
     def deploy(self, ch: Challenge, team: str, timeout: int) -> Deployed:
         unique = bool((ch.data.get("deploy_parameters") or {}).get("unique"))
         d = Deployed(team, ch.category, ch.name, unique)
@@ -283,6 +297,7 @@ class GalvanizeEnv:
         self.deployed.append(d)
         status_token = self.token(team or "status", ch.category, ch.name)
         deadline = time.time() + timeout
+        polls = 0
         while time.time() < deadline:
             code, data = self.api("GET", "/status", status_token)
             if code == 200 and isinstance(data, dict):
@@ -290,6 +305,14 @@ class GalvanizeEnv:
                 d.connection_info = str(data.get("connection_info") or "")
                 if d.status in ("running", "error"):
                     break
+            polls += 1
+            # Galvanize's playbooks set `restart: unless-stopped`, so a service that
+            # exits is restarted forever and Galvanize can stay "starting" until the
+            # timeout. Stop waiting as soon as a container of the new instance is
+            # crash-looping: the caller reports which service and why.
+            if polls % 3 == 0 and self._crash_looping(self._projects() - before):
+                d.status = "crashed"
+                break
             time.sleep(2)
         else:
             d.status = d.status or "timeout"

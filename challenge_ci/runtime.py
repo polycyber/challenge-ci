@@ -29,6 +29,9 @@ HELPER_IMAGE = os.environ.get("CHALLENGE_CI_HELPER_IMAGE", "python:3.12-alpine")
 SOLVER_IMAGE_DEFAULT = os.environ.get("CHALLENGE_CI_SOLVER_IMAGE", "ghcr.io/polycyber/challenge-ci-solver:1")
 SOLVER_DOCKERFILE = Path(__file__).parent / "solver" / "Dockerfile"
 TAIL = 60
+# Seconds a website may answer with Traefik's own 404/502/504 after it is up,
+# while Traefik registers its route, before E-ROUTING is reported.
+ROUTE_GRACE = int(os.environ.get("CHALLENGE_CI_ROUTE_GRACE", "30"))
 
 
 @dataclass
@@ -459,6 +462,12 @@ class ChallengeRun:
                 self.err("E-CONTAINER-START", f"a container cannot start: {start.group(1).strip()}",
                          hint=_start_hint(start.group(1)), details=tail(logs, 60))
                 return False
+            # The containers exist but a service stops or crash-loops: say which one
+            # and why, rather than "Galvanize could not deploy it".
+            if d.project:
+                self.project, self.compose_file = d.project, None
+                if self._report_crashed():
+                    return False
             self.err("E-GALVANIZE-DEPLOY", f"Galvanize {ver} could not deploy the challenge (status: {d.status or 'none'})"
                      + (f": {d.error}" if d.error else ""),
                      hint=_deploy_hint(d.error + "\n" + logs) + " (Galvanize ran its own playbook as during the event; "
@@ -521,9 +530,21 @@ class ChallengeRun:
         )
         args = self._player_net_args(endpoints)
         for ep in endpoints:
-            res = run(["docker", "run", "--rm", *args, self._helper_image(), "python3", "-c", probe,
-                       ep.scheme if ep.scheme == "http" else "tcp", ep.host, str(ep.port)], timeout=90)
-            out = res.output.strip()
+            # Traefik picks up new and restarted containers from Docker events, a
+            # moment after they start: on a busy host the first request can beat
+            # the route. Retry Traefik's own 404 and 502/504 for a while before
+            # blaming the challenge.
+            grace = time.time() + ROUTE_GRACE
+            while True:
+                res = run(["docker", "run", "--rm", *args, self._helper_image(), "python3", "-c", probe,
+                           ep.scheme if ep.scheme == "http" else "tcp", ep.host, str(ep.port)], timeout=90)
+                out = res.output.strip()
+                first = out.splitlines()[0] if out else ""
+                not_routed = res.returncode == 0 and ep.scheme == "http" and (
+                    (" 404 " in first and "404 page not found" in out) or " 502 " in first or " 504 " in first)
+                if not not_routed or time.time() > grace:
+                    break
+                time.sleep(3)
             if res.returncode != 0:
                 self.err("E-PLAYER-UNREACHABLE", f"players could not connect to {ep.connection_info}",
                          hint="The service listens inside its container but is not reachable the way Galvanize "
@@ -748,6 +769,30 @@ class ChallengeRun:
     def _logs(self, service: str) -> str:
         return run(self._compose("logs", "--no-color", "--tail", str(TAIL), service), timeout=60).output
 
+    def _crash_error(self, name: str, c: dict[str, Any], endpoint_services: set[str]) -> bool:
+        """Report a container that was OOM-killed, exited or restarts; True when reported."""
+        st = c["State"]
+        if st.get("OOMKilled"):
+            mem = (self.cfg.default_resource_limits or {}).get("memory") or (self.params.get("resource_limits") or {}).get("memory")
+            self.err("E-CONTAINER-OOM", f"service '{name}' was killed for using too much memory" + (f" (limit {mem})" if mem else ""),
+                     hint="Reduce the memory the service needs, or set deploy_parameters.resource_limits.memory "
+                          "(the event applies the same limit).", details=self._logs(name))
+            return True
+        restarts = c.get("RestartCount", 0)
+        if st["Status"] in ("exited", "dead", "restarting") or restarts > 0:
+            code = st.get("ExitCode")
+            if st["Status"] == "exited" and code == 0 and name not in endpoint_services and restarts == 0:
+                return False  # one-shot helper (init/seed) that finished fine
+            what = "keeps restarting" if restarts > 0 or st["Status"] == "restarting" else f"exited with code {code}"
+            self.err("E-CONTAINER-EXITED", f"service '{name}' {what} instead of staying up",
+                     hint=_exit_hint(code, self._logs(name)), details=self._logs(name))
+            return True
+        return False
+
+    def _report_crashed(self) -> bool:
+        endpoint_services = {e.service for e in self.deployment.endpoints}
+        return any(self._crash_error(name, c, endpoint_services) for name, c in self._containers().items())
+
     def _wait_running(self) -> bool:
         deadline = time.time() + self.timeouts.startup
         endpoint_services = {e.service for e in self.deployment.endpoints}
@@ -756,21 +801,10 @@ class ChallengeRun:
             pending = []
             for name, c in containers.items():
                 st = c["State"]
-                if st.get("OOMKilled"):
-                    mem = (self.cfg.default_resource_limits or {}).get("memory") or (self.params.get("resource_limits") or {}).get("memory")
-                    self.err("E-CONTAINER-OOM", f"service '{name}' was killed for using too much memory" + (f" (limit {mem})" if mem else ""),
-                             hint="Reduce the memory the service needs, or set deploy_parameters.resource_limits.memory "
-                                  "(the event applies the same limit).", details=self._logs(name))
+                if self._crash_error(name, c, endpoint_services):
                     return False
-                restarts = c.get("RestartCount", 0)
-                if st["Status"] in ("exited", "dead") or restarts > 0:
-                    code = st.get("ExitCode")
-                    if st["Status"] == "exited" and code == 0 and name not in endpoint_services and restarts == 0:
-                        continue  # one-shot helper (init/seed) that finished fine
-                    what = "keeps restarting" if restarts > 0 else f"exited with code {code}"
-                    self.err("E-CONTAINER-EXITED", f"service '{name}' {what} instead of staying up",
-                             hint=_exit_hint(code, self._logs(name)), details=self._logs(name))
-                    return False
+                if st["Status"] == "exited":
+                    continue  # one-shot helper that finished fine
                 health = (st.get("Health") or {}).get("Status")
                 if health == "unhealthy":
                     last = ((st.get("Health") or {}).get("Log") or [{}])[-1].get("Output", "")

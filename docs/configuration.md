@@ -289,4 +289,5 @@ For local runs and special setups:
 | `CHALLENGE_CI_NETWORK_RETRIES` | Retries of network/registry failures (default 2) |
 | `CHALLENGE_CI_DOCKER_SOCKET` | Docker socket path as seen by the Docker host, mounted into Galvanize and Traefik (default `/var/run/docker.sock`) |
 | `CHALLENGE_CI_IDLE_SECONDS` | How long an instance idles before its footprint is measured (default 10) |
+| `CHALLENGE_CI_ROUTE_GRACE` | Seconds a website may still get Traefik's own 404/502/504 after it starts, while Traefik registers its route, before `E-ROUTING` (default 30) |
 | `NO_COLOR` | No colours in terminal output |
