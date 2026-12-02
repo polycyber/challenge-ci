@@ -1,7 +1,7 @@
 # challenge-ci in a container, for authors who have Docker but not Python.
 # It drives the host's Docker engine through its socket; see
 # scripts/challenge-ci-docker and the README ("Check your challenge before pushing").
-FROM docker:28.3-cli
+FROM docker:29.10-cli
 
 RUN apk add --no-cache python3 git \
  && python3 -m venv /opt/challenge-ci \
